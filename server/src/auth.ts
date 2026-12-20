@@ -17,6 +17,7 @@ export interface SessionUser {
   role: Role;
   storeId: string | null;
   sessionId: string;
+  mustChangePassword: boolean;
 }
 
 declare module 'fastify' {
@@ -66,14 +67,14 @@ export async function deleteSession(db: Queryable, sessionId: string): Promise<v
 export async function loadSessionUser(db: Queryable, token: string | undefined): Promise<SessionUser | undefined> {
   if (!token || token.length > 200) return undefined;
   const { rows } = await db.query(
-    `SELECT s.id AS session_id, u.id, u.org_id, u.name, u.mobile, u.role, u.store_id
-       FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
+    `SELECT s.id AS session_id, u.id, u.org_id, u.name, u.mobile, u.role, u.store_id, u.must_change_password
+       FROM sessions s JOIN users u ON u.id = s.user_id JOIN orgs o ON o.id = u.org_id
+      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active AND o.status = 'active'`,
     [hashToken(token)],
   );
   const r = rows[0];
   if (!r) return undefined;
-  return { id: r.id, orgId: r.org_id, name: r.name, mobile: r.mobile, role: r.role, storeId: r.store_id, sessionId: r.session_id };
+  return { id: r.id, orgId: r.org_id, name: r.name, mobile: r.mobile, role: r.role, storeId: r.store_id, sessionId: r.session_id, mustChangePassword: r.must_change_password };
 }
 
 export function requireUser(req: FastifyRequest): SessionUser {

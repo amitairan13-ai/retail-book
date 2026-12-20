@@ -50,7 +50,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         body.gstin ? body.gstin.slice(0, 2) : null,
       ]);
       const user = await tx.query<{ id: string }>(
-        `INSERT INTO users(org_id, name, mobile, password_hash, role) VALUES ($1, $2, $3, $4, 'owner') RETURNING id`,
+        `INSERT INTO users(org_id, name, mobile, password_hash, role, last_login_at) VALUES ($1, $2, $3, $4, 'owner', now()) RETURNING id`,
         [orgId, body.ownerName, body.mobile, passwordHash],
       );
       return { userId: user.rows[0]!.id };
@@ -62,7 +62,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/auth/login', authLimit, async (req, reply) => {
     const body = parse(loginSchema, req.body);
-    const { rows } = await app.db.query('SELECT id, password_hash, active FROM users WHERE mobile = $1', [body.mobile]);
+    const { rows } = await app.db.query(
+      'SELECT u.id, u.password_hash, u.active, o.status AS org_status FROM users u JOIN orgs o ON o.id = u.org_id WHERE u.mobile = $1',
+      [body.mobile],
+    );
     const user = rows[0];
     if (!user) {
       await burnPasswordCheck(body.password);
@@ -71,6 +74,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const ok = await verifyPassword(body.password, user.password_hash);
     if (!ok) throw new AppError(401, 'bad_credentials', 'Wrong mobile number or password.');
     if (!user.active) throw new AppError(403, 'inactive', 'This account has been switched off. Ask your shop owner.');
+    if (user.org_status !== 'active') {
+      throw new AppError(403, 'shop_suspended', "This shop's account is paused. Please contact Retail Book support.");
+    }
+    await app.db.query('UPDATE users SET last_login_at = now() WHERE id = $1', [user.id]);
     const session = await createSession(app.db, user.id, app.opts.sessionDays);
     setSessionCookie(reply, session.token, session.expiresAt, secure);
     return { ok: true };
@@ -93,7 +100,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     );
     const r = rows[0]!;
     return {
-      user: { id: user.id, name: user.name, mobile: user.mobile, role: user.role, storeId: user.storeId },
+      user: { id: user.id, name: user.name, mobile: user.mobile, role: user.role, storeId: user.storeId, mustChangePassword: user.mustChangePassword },
       org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock },
       store: user.storeId ? { id: r.store_id, name: r.store_name, code: r.store_code } : null,
     };
@@ -108,7 +115,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
     const hash = await hashPassword(body.newPassword);
     await withTx(app.db, async (tx) => {
-      await tx.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
+      await tx.query('UPDATE users SET password_hash = $1, must_change_password = false WHERE id = $2', [hash, user.id]);
       // Log out every other device.
       await tx.query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [user.id, user.sessionId]);
     });

@@ -20,6 +20,7 @@ import { transferRoutes } from './routes/transfers.js';
 import { customerRoutes } from './routes/customers.js';
 import { billRoutes } from './routes/bills.js';
 import { reportRoutes } from './routes/reports.js';
+import { adminRoutes } from './routes/admin.js';
 
 export interface AppOptions {
   pool: pg.Pool;
@@ -29,6 +30,10 @@ export interface AppOptions {
   /** Folder with the built web app. Defaults to ../web/dist if it exists. */
   webDir?: string | null;
   rateLimit?: boolean;
+  /** Secret that opens the one-time admin setup page while no admin exists. */
+  adminSetupKey?: string | null;
+  /** If set, only these IP addresses can reach /api/admin. */
+  adminAllowedIps?: string[];
 }
 
 declare module 'fastify' {
@@ -47,6 +52,8 @@ function defaultWebDir(): string | null {
   }
   return null;
 }
+
+const PASSWORD_CHANGE_ALLOWED = new Set(['GET /api/auth/me', 'POST /api/auth/change-password', 'POST /api/auth/logout', 'GET /api/stores']);
 
 const PG_MESSAGES: Record<string, [number, string]> = {
   '23505': [409, 'That already exists. Please use a different value.'],
@@ -115,7 +122,13 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         if (originHost !== req.headers.host) throw new AppError(403, 'bad_origin', 'Request blocked for your safety.');
       }
     }
+    // The admin console has its own sessions; shop logins are never loaded there.
+    if (req.url.startsWith('/api/admin/') || req.url === '/api/admin') return;
     req.user = await loadSessionUser(app.db, req.cookies[SESSION_COOKIE]);
+    // After an admin password reset, the person must choose a new password before anything else.
+    if (req.user?.mustChangePassword && !PASSWORD_CHANGE_ALLOWED.has(`${req.method} ${req.url.split('?')[0]}`)) {
+      throw new AppError(403, 'password_change_required', 'Please choose a new password to continue.');
+    }
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string; validation?: unknown }, req, reply) => {
@@ -133,6 +146,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       return reply.status(err.statusCode).send({ error: { code: 'client_error', message } });
     }
     req.log.error({ err }, 'unhandled error');
+    // Keep a copy for the admin console's health page. Best effort: never let this fail the reply.
+    app.db
+      .query('INSERT INTO error_events(request_id, method, route, message, org_id) VALUES ($1, $2, $3, $4, $5)', [
+        String(req.id).slice(0, 100),
+        req.method,
+        (req.routeOptions?.url ?? req.url.split('?')[0] ?? '').slice(0, 300),
+        String(err.message ?? 'unknown').slice(0, 1000),
+        req.user?.orgId ?? null,
+      ])
+      .catch(() => {});
     return reply.status(500).send({ error: { code: 'internal', message: 'Something went wrong on our side. Please try again.', requestId: req.id } });
   });
 
@@ -157,6 +180,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       await api.register(customerRoutes);
       await api.register(billRoutes);
       await api.register(reportRoutes);
+      await api.register(adminRoutes, { prefix: '/admin' });
     },
     { prefix: '/api' },
   );

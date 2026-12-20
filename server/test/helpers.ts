@@ -12,11 +12,11 @@ export interface TestCtx {
 }
 
 /** Fresh empty database for each test file. */
-export async function setup(): Promise<TestCtx> {
+export async function setup(extra: { adminSetupKey?: string; adminAllowedIps?: string[] } = {}): Promise<TestCtx> {
   const pool = createPool({ databaseUrl: TEST_DB, dbPoolMax: 20, dbSsl: false });
   await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
   await migrate(pool, () => {});
-  const app = await buildApp({ pool, isProduction: false, sessionDays: 30, webDir: null, rateLimit: false });
+  const app = await buildApp({ pool, isProduction: false, sessionDays: 30, webDir: null, rateLimit: false, ...extra });
   await app.ready();
   return { app, pool };
 }

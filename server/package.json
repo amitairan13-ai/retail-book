@@ -9,6 +9,7 @@
     "start": "node dist/src/migrate.js && node dist/src/index.js",
     "migrate": "tsx src/migrate.ts",
     "seed:demo": "tsx src/seed-demo.ts",
+    "admin": "tsx src/admin-cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -19,11 +20,13 @@
     "@fastify/static": "^11.0.0",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
     "tsx": "^4.23.16",
     "typescript": "^6.0.2",
     "vitest": "^5.1.2"
