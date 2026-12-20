@@ -8,6 +8,7 @@ export interface Store {
   address: string;
   phone: string;
   gstin: string | null;
+  stateCode?: string | null;
   active: boolean;
 }
 

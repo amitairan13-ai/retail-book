@@ -65,7 +65,7 @@ async function supplierRate(tx: Queryable, orgId: string, supplierId: string | n
   return rows[0].r;
 }
 
-async function insertVariant(tx: Queryable, orgId: string, productId: string, v: z.infer<typeof variantBody>) {
+export async function insertVariant(tx: Queryable, orgId: string, productId: string, v: z.infer<typeof variantBody>) {
   let barcode = v.barcode;
   if (!barcode) {
     const seq = await tx.query<{ n: number }>(`SELECT nextval('barcode_seq') AS n`);

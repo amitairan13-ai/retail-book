@@ -4,7 +4,7 @@ import { get, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useLoad } from '../components/ui';
 import { ItemPicker } from '../components/ItemPicker';
-import { dateTime, metresToCm, money, paiseToInput, toPaise, variantLabel } from '../format';
+import { dateTime, metresToCm, money, qtyText, paiseToInput, toPaise, variantLabel } from '../format';
 
 export function PurchasesPage() {
   const { storeId } = useSession();
@@ -13,25 +13,29 @@ export function PurchasesPage() {
   return (
     <div>
       <PageHead title="Purchases">
+        <Link className="btn btn-secondary" to="/purchases/restock" title="Add more stock of items you already have, without a full supplier bill">
+          Quick restock
+        </Link>
         <Link className="btn btn-primary" to="/purchases/new">
-          Receive goods
+          New purchase
         </Link>
       </PageHead>
       <Alert onRetry={reload}>{error}</Alert>
       {loading && !data ? (
         <Loading />
       ) : data?.purchases.length === 0 ? (
-        <Empty>No purchases yet. Use "Receive goods" when stock arrives from a supplier.</Empty>
+        <Empty>No purchases yet. Use "New purchase" when a supplier's bill arrives.</Empty>
       ) : data ? (
         <>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
+                  <th>No.</th>
                   <th>Date</th>
                   <th>Supplier</th>
                   <th>Their invoice</th>
-                  <th className="num">Pieces</th>
+                  <th className="num">Items</th>
                   <th className="num">Cost</th>
                   <th>By</th>
                 </tr>
@@ -39,10 +43,13 @@ export function PurchasesPage() {
               <tbody>
                 {data.purchases.map((p: any) => (
                   <tr key={p.id}>
+                    <td>
+                      <Link to={`/purchases/${p.id}`}>{p.purchaseNo ? `P-${p.purchaseNo}` : 'View'}</Link>
+                    </td>
                     <td>{dateTime(p.createdAt)}</td>
                     <td>{p.supplierName ?? <span className="muted">–</span>}</td>
                     <td>{p.supplierInvoiceNo}</td>
-                    <td className="num">{p.totalQty}</td>
+                    <td className="num">{[p.totalPcs ? `${p.totalPcs} pc` : '', p.totalCm ? qtyText(p.totalCm, 'm') : ''].filter(Boolean).join(' + ') || '–'}</td>
                     <td className="num">{money(p.totalCostPaise)}</td>
                     <td>{p.createdBy}</td>
                   </tr>

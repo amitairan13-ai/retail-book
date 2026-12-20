@@ -113,6 +113,11 @@ export async function purchaseRoutes(app: FastifyInstance): Promise<void> {
     const { rows } = await app.db.query(
       `SELECT p.id, p.store_id AS "storeId", st.code AS "storeCode", s.name AS "supplierName", p.supplier_invoice_no AS "supplierInvoiceNo",
               p.total_cost_paise AS "totalCostPaise", p.note, u.name AS "createdBy", p.created_at AS "createdAt",
+              p.purchase_no AS "purchaseNo",
+              (SELECT coalesce(sum(pl.qty), 0)::int FROM purchase_lines pl JOIN variants v ON v.id = pl.variant_id JOIN products pr ON pr.id = v.product_id
+                WHERE pl.purchase_id = p.id AND coalesce(pl.unit, pr.unit) = 'pc') AS "totalPcs",
+              (SELECT coalesce(sum(pl.qty), 0)::int FROM purchase_lines pl JOIN variants v ON v.id = pl.variant_id JOIN products pr ON pr.id = v.product_id
+                WHERE pl.purchase_id = p.id AND coalesce(pl.unit, pr.unit) = 'm') AS "totalCm",
               (SELECT sum(qty)::int FROM purchase_lines pl WHERE pl.purchase_id = p.id) AS "totalQty",
               count(*) OVER() AS total
          FROM purchases p JOIN stores st ON st.id = p.store_id LEFT JOIN suppliers s ON s.id = p.supplier_id JOIN users u ON u.id = p.created_by
