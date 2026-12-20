@@ -8,6 +8,7 @@ import { Icon } from '../components/Icon';
 import { amountInWords } from '../../../server/src/gst';
 import { ModeChips } from './Dashboard';
 import { stateName } from '../../../server/src/states';
+import { Barcode } from './Labels';
 
 export function BillsPage() {
   const { storeId } = useSession();
@@ -139,7 +140,13 @@ function gstByRate(b: any) {
   return [...m.values()].sort((a, c) => a.rateBp - c.rateBp);
 }
 
-const isInter = (b: any) => (b.igstPaise ?? 0) > 0 || (!!b.buyerGstin && !!b.store.stateCode && b.placeOfSupply !== b.store.stateCode);
+const isInter = (b: any) => (b.igstPaise ?? 0) > 0 || (!!b.placeOfSupply && !!b.store.stateCode && b.placeOfSupply !== b.store.stateCode);
+/** A line's amount after discount, before GST is added (excl) or with GST inside it (incl). */
+const lineNet = (l: any) => l.grossPaise - l.discountPaise;
+const dmy = (d: string) => d.split('-').reverse().join('/');
+const TRANSPORT_LABELS: [string, string][] = [
+  ['agent', 'Agent'], ['agentPhone', 'Agent ph.'], ['transport', 'Transport'], ['lrNo', 'L.R. No.'], ['caseNo', 'Case No.'], ['station', 'Station'], ['orderNo', 'Order No.'],
+];
 const payLabel = (method: string) => (method === 'udhaar' ? 'Udhaar (on khata)' : methodName[method]);
 
 function GstSummary({ b }: { b: any }) {
@@ -231,18 +238,19 @@ function BuyerLines({ b }: { b: any }) {
       ) : null}
       {b.customer ? (
         <div>
-          {b.customer.name ? `${b.customer.name} · ` : ''}
-          {b.customer.mobile}
+          {[b.customer.name, b.customer.mobile].filter(Boolean).join(' · ')}
         </div>
       ) : !b.buyerGstin ? (
         <div>Walk-in customer</div>
       ) : null}
+      {b.buyerAddress ? <div className="small">{b.buyerAddress}</div> : null}
       {b.placeOfSupply ? (
         <div className="small">
-          Place of supply: {b.placeOfSupply}
-          {b.store.stateCode ? (b.placeOfSupply === b.store.stateCode ? ' (same state)' : ' (other state)') : ''}
+          Place of supply: {b.placeOfSupply}-{stateName(b.placeOfSupply)}
+          {b.store.stateCode ? (b.placeOfSupply === b.store.stateCode ? ' (same state)' : ' · IGST') : ''}
         </div>
       ) : null}
+      {b.dueDate ? <div className="small">Due date: {dmy(b.dueDate)}</div> : null}
     </>
   );
 }
@@ -339,7 +347,13 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
   const stateCode = b.store.stateCode ?? (b.store.gstin ? String(b.store.gstin).slice(0, 2) : null);
   const pcs = b.lines.filter((l: any) => l.unit !== 'm').reduce((a: number, l: any) => a + l.qty, 0);
   const cm = b.lines.filter((l: any) => l.unit === 'm').reduce((a: number, l: any) => a + l.qty, 0);
-  const net = b.lines.reduce((a: number, l: any) => a + l.netPaise, 0);
+  const net = b.lines.reduce((a: number, l: any) => a + lineNet(l), 0);
+  const brandCol = !!b.showBrandColumn;
+  const cols = brandCol ? 11 : 10;
+  const tr = (b.transport ?? {}) as Record<string, string>;
+  const trParts = TRANSPORT_LABELS.filter(([k]) => tr[k]).map(([k, label]) => `${label}: ${tr[k]}`);
+  const bankParts = [b.bankName && `${b.bankName}`, b.bankAccount && `A/c ${b.bankAccount}`, b.bankIfsc && `IFSC ${b.bankIfsc}`].filter(Boolean);
+  const buyerState = b.buyerGstin ? String(b.buyerGstin).slice(0, 2) : b.placeOfSupply && b.placeOfSupply !== stateCodeOf(b) ? b.placeOfSupply : null;
   // One mode: just its name. Split or udhaar: each mode with its amount.
   const payText = !b.payments.length
     ? '–'
@@ -352,10 +366,12 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
   const date = new Date(b.createdAt);
   const shortDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Asia/Kolkata' }).format(date);
   const time = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(date);
-  const terms = String(b.terms || 'Goods once sold will be exchanged only with this bill, within 7 days.\nNo exchange on cut fabric.\nSubject to local jurisdiction.')
+  const terms = String(b.terms || 'Goods once sold will be exchanged only with this bill, within 7 days.\nNo exchange on cut fabric.')
     .split(/\n+/)
     .map((t: string) => t.replace(/^\s*\d+[).]\s*/, '').trim())
-    .filter(Boolean);
+    .filter((t: string) => t && !(b.jurisdiction && /^subject to .*jurisdiction\.?$/i.test(t)));
+  terms.push(b.jurisdiction ? `Subject to ${b.jurisdiction} jurisdiction.` : 'Subject to local jurisdiction.');
+  const prevBal = Number(b.previousBalancePaise ?? 0);
   const pctOf = (bp: number) => `${(bp / 100).toFixed(2)}%`;
   const udhaar = b.payments.find((p: any) => p.method === 'udhaar');
   return (
@@ -382,18 +398,35 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
           <div>
             <span className="bb-k">Buyer:</span> <strong>{customerName || (b.customer || b.buyerGstin ? '' : 'CASH CUSTOMER')}</strong>
           </div>
+          {b.buyerAddress ? <div className="bb-baddr">{b.buyerAddress}</div> : null}
           {b.customer?.mobile ? (
             <div>
               <span className="bb-k">Mobile:</span> {b.customer.mobile}
             </div>
           ) : null}
-          {b.buyerGstin ? (
+          {b.buyerGstin || b.buyerPan ? (
             <div>
-              <span className="bb-k">GSTIN:</span> {b.buyerGstin}
+              {b.buyerGstin ? (
+                <>
+                  <span className="bb-k">GSTIN:</span> {b.buyerGstin}
+                </>
+              ) : null}
+              {b.buyerGstin && b.buyerPan ? '  ' : ''}
+              {b.buyerPan ? (
+                <>
+                  <span className="bb-k">PAN:</span> {b.buyerPan}
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          {buyerState ? (
+            <div>
+              <span className="bb-k">State:</span> {stateName(buyerState) || buyerState} ({buyerState})
             </div>
           ) : null}
           <div>
             <span className="bb-k">Place of supply:</span> {b.placeOfSupply ? `${b.placeOfSupply}-${stateName(b.placeOfSupply) || ''}` : '–'}
+            {inter ? ' · IGST' : ''}
           </div>
         </div>
         <dl className="bb-meta">
@@ -407,8 +440,29 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
           </dd>
           <dt>PAYMENT</dt>
           <dd>{payText}</dd>
+          {b.dueDate ? (
+            <>
+              <dt>DUE DATE</dt>
+              <dd>
+                <strong>{dmy(b.dueDate)}</strong>
+              </dd>
+            </>
+          ) : null}
         </dl>
       </div>
+      {trParts.length || tr.ewayBillNo ? (
+        <div className="bb-transport">
+          <span>{trParts.join('   ·   ')}</span>
+          {tr.ewayBillNo ? (
+            <span className="bb-eway">
+              <span>
+                <span className="bb-k">E-WAY BILL:</span> {tr.ewayBillNo}
+              </span>
+              <Barcode value={tr.ewayBillNo} compact />
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <OfflineNote b={b} />
 
       <div className="inv-table-wrap">
@@ -417,6 +471,7 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
             <tr>
               <th className="c-sr">SR</th>
               <th>ITEM NAME</th>
+              {brandCol ? <th>BRAND</th> : null}
               <th>SIZE / COLOUR</th>
               <th>HSN</th>
               <th className="num">PCS</th>
@@ -432,6 +487,7 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
               <tr key={l.id}>
                 <td className="c-sr">{l.lineNo}</td>
                 <td className="bb-item">{l.productName}</td>
+                {brandCol ? <td>{l.brand || ''}</td> : null}
                 <td>{l.variantLabel}</td>
                 <td>{l.hsn}</td>
                 <td className="num">{l.unit === 'm' ? '' : l.qty.toFixed(2)}</td>
@@ -439,18 +495,18 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
                 <td className="num">{(l.unitPricePaise / 100).toFixed(2)}</td>
                 <td className="num">{(l.grossPaise / 100).toFixed(2)}</td>
                 <td className="num">{l.discountBp ? bpToPct(l.discountBp) : ''}</td>
-                <td className="num">{(l.netPaise / 100).toFixed(2)}</td>
+                <td className="num">{(lineNet(l) / 100).toFixed(2)}</td>
               </tr>
             ))}
             {Array.from({ length: padRows }, (_, i) => (
               <tr key={`pad-${i}`} className="pad" aria-hidden="true">
-                <td colSpan={10}>&nbsp;</td>
+                <td colSpan={cols}>&nbsp;</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr>
-              <th colSpan={4}>SUB TOTAL</th>
+              <th colSpan={brandCol ? 5 : 4}>SUB TOTAL</th>
               <th className="num">{pcs ? pcs.toFixed(2) : '0.00'}</th>
               <th className="num">{(cm / 100).toFixed(2)}</th>
               <th />
@@ -464,14 +520,14 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
 
       <div className="bb-mid">
         <div className="bb-bank">
-          {b.bankDetails ? (
+          {bankParts.length || b.bankDetails ? (
             <div>
-              <span className="bb-k">BANK:</span> {b.bankDetails}
+              <span className="bb-k">BANK:</span> {bankParts.length ? bankParts.join(' · ') : b.bankDetails}
             </div>
           ) : null}
           <div>
             <span className="bb-k">REMARKS:</span>{' '}
-            {udhaar && b.customer ? `${money(udhaar.amountPaise)} on khata${typeof b.customer.khataBalancePaise === 'number' ? ` · balance ${money(b.customer.khataBalancePaise)}` : ''}` : ''}
+            {udhaar && b.customer ? `${money(udhaar.amountPaise)} on khata` : ''}
           </div>
         </div>
         <dl className="bb-sum">
@@ -526,6 +582,18 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
         <strong>{money(b.totalPaise)}</strong>
       </div>
       <div className="bb-words">{amountInWords(b.totalPaise).toUpperCase()}</div>
+      {udhaar || prevBal > 0 ? (
+        <dl className="bb-due">
+          <dt>Previous balance</dt>
+          <dd>{money(prevBal)}</dd>
+          <dt>This bill on khata</dt>
+          <dd>{money(udhaar?.amountPaise ?? 0)}</dd>
+          <dt>Total due</dt>
+          <dd>
+            <strong>{money(prevBal + (udhaar?.amountPaise ?? 0))}</strong>
+          </dd>
+        </dl>
+      ) : null}
 
       <div className="bb-foot">
         <div className="bb-terms">
@@ -541,11 +609,16 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
       <div className="bb-sign">
         <span>CHECKED BY</span>
         <span>DELIVERED BY</span>
+        <span>RECEIVER&apos;S SIGNATURE</span>
         <span>AUTH. SIGN</span>
       </div>
       <div className="bb-thanks">Thank you for shopping with us · Please visit again</div>
     </div>
   );
+}
+
+function stateCodeOf(b: any): string | null {
+  return b.store.stateCode ?? (b.store.gstin ? String(b.store.gstin).slice(0, 2) : null);
 }
 
 function FragmentRow({ label, value }: { label: string; value: string }) {

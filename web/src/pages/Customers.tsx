@@ -20,7 +20,7 @@ export function CustomersPage() {
       {loading && !data ? (
         <Loading />
       ) : data?.customers.length === 0 ? (
-        <Empty>No customers yet. Add a mobile number at billing to save customers.</Empty>
+        <Empty>No customers yet. Type a name or mobile number at billing to save customers.</Empty>
       ) : data ? (
         <>
           <div className="table-wrap">
@@ -67,7 +67,7 @@ export function CustomerDetailPage() {
     <div>
       <PageHead title={c.name || c.mobile} />
       <p className="muted">
-        {c.mobile} · customer since {dateOnly(c.createdAt)} · {c.bills.length} bills · {money(spent)} spent
+        {c.mobile || 'No mobile'} · customer since {dateOnly(c.createdAt)} · {c.bills.length} bills · {money(spent)} spent
       </p>
       {c.openCredit.length ? (
         <Alert kind="info">
