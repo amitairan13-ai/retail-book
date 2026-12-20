@@ -13,7 +13,7 @@ export interface Store {
 
 export interface Me {
   user: { id: string; name: string; mobile: string; role: 'owner' | 'manager' | 'cashier'; storeId: string | null; mustChangePassword?: boolean };
-  org: { id: string; name: string; allowNegativeStock: boolean };
+  org: { id: string; name: string; allowNegativeStock: boolean; billTerms?: string };
 }
 
 interface SessionValue {

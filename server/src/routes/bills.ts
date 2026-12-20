@@ -3,10 +3,11 @@ import { z } from 'zod';
 import { withTx, type Queryable, type Tx } from '../db.js';
 import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
 import { AppError, badRequest, conflict, notFound } from '../errors.js';
-import { computeBill, roundToRupee, splitInclusive, type GstMode } from '../gst.js';
+import { computeBill, roundToRupee, splitInclusive, stateOfGstin, type GstMode } from '../gst.js';
 import { financialYear, istRange } from '../dates.js';
 import { changeStock, orgAllowsNegative } from '../stock.js';
-import { day, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+import { day, gstin, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+import { changeKhata } from './khata.js';
 
 const idempotencyKey = z
   .string()
@@ -17,6 +18,8 @@ const createBillSchema = z.object({
   storeId: uuid.optional(),
   idempotencyKey,
   customerId: uuid.nullable().optional(),
+  // B2B: the buyer's GSTIN and registered name go on the invoice (needed for their input credit).
+  buyer: z.object({ gstin, name: z.string().trim().min(1, 'Enter the buyer business name').max(160) }).nullable().optional(),
   lines: z
     .array(z.object({ variantId: uuid, qty, discountPaise: paise.default(0) }))
     .min(1, 'Add at least one item')
@@ -25,7 +28,7 @@ const createBillSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'upi', 'card', 'store_credit']),
+        method: z.enum(['cash', 'upi', 'card', 'store_credit', 'udhaar']),
         amountPaise: paise.refine((n) => n > 0, 'Payment must be more than zero'),
         reference: z.string().trim().max(60).default(''),
       }),
@@ -36,7 +39,7 @@ const createBillSchema = z.object({
 const returnSchema = z.object({
   idempotencyKey,
   lines: z.array(z.object({ billLineId: uuid, qty })).min(1, 'Pick at least one item to return').max(300),
-  refundMethod: z.enum(['cash', 'upi', 'card', 'store_credit']),
+  refundMethod: z.enum(['cash', 'upi', 'card', 'store_credit', 'khata']),
   reason: z.string().trim().max(200).default(''),
 });
 
@@ -60,11 +63,14 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
   const { rows } = await db.query(
     `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", b.created_at AS "createdAt",
             b.gross_paise AS "grossPaise", b.discount_paise AS "discountPaise", b.taxable_paise AS "taxablePaise",
-            b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.round_off_paise AS "roundOffPaise",
+            b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.igst_paise AS "igstPaise", b.round_off_paise AS "roundOffPaise",
             b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice",
-            json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin) AS store,
-            o.name AS "businessName",
-            CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'mobile', c.mobile, 'name', c.name) END AS customer,
+            b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply",
+            json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin,
+                              'stateCode', COALESCE(left(s.gstin, 2), s.state_code)) AS store,
+            o.name AS "businessName", o.bill_terms AS "terms",
+            CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'mobile', c.mobile, 'name', c.name,
+                 'khataBalancePaise', c.khata_balance_paise) END AS customer,
             u.name AS "cashierName"
        FROM bills b JOIN stores s ON s.id = b.store_id JOIN orgs o ON o.id = b.org_id
        LEFT JOIN customers c ON c.id = b.customer_id JOIN users u ON u.id = b.cashier_id
@@ -77,7 +83,7 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
       `SELECT id, line_no AS "lineNo", variant_id AS "variantId", product_name AS "productName", variant_label AS "variantLabel", hsn,
               qty, unit_price_paise AS "unitPricePaise", gross_paise AS "grossPaise", discount_paise AS "discountPaise",
               net_paise AS "netPaise", gst_rate_bp AS "gstRateBp", taxable_paise AS "taxablePaise",
-              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", returned_qty AS "returnedQty"
+              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", igst_paise AS "igstPaise", returned_qty AS "returnedQty"
          FROM bill_lines WHERE bill_id = $1 ORDER BY line_no`,
       [id],
     ),
@@ -108,8 +114,14 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     let billId: string;
     try {
       billId = await withTx(app.db, async (tx) => {
-        const store = (await tx.query('SELECT code, gstin FROM stores WHERE id = $1', [storeId])).rows[0]!;
+        const store = (await tx.query('SELECT code, gstin, state_code FROM stores WHERE id = $1', [storeId])).rows[0]!;
         const registered = !!store.gstin;
+        const storeState: string | null = store.gstin ? stateOfGstin(store.gstin) : store.state_code;
+        // Over the counter, the place of supply is the shop. For a B2B buyer it is the buyer's state:
+        // a different state means IGST instead of CGST + SGST.
+        const placeOfSupply = body.buyer ? stateOfGstin(body.buyer.gstin) : storeState;
+        const interState = registered && !!body.buyer && !!storeState && placeOfSupply !== storeState;
+        if (body.buyer && store.gstin && body.buyer.gstin === store.gstin) throw badRequest('The buyer GSTIN is your own store GSTIN.');
 
         const variantIds = [...new Set(body.lines.map((l) => l.variantId))];
         const vres = await tx.query(
@@ -129,6 +141,8 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           const c = await tx.query('SELECT 1 FROM customers WHERE id = $1 AND org_id = $2', [body.customerId, user.orgId]);
           if (!c.rowCount) throw notFound('Customer');
         }
+        const udhaar = body.payments.filter((p) => p.method === 'udhaar').reduce((a, p) => a + p.amountPaise, 0);
+        if (udhaar > 0 && !body.customerId) throw badRequest('Udhaar needs the customer mobile number, so it can go on their khata.');
 
         let totals;
         try {
@@ -139,6 +153,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
             }),
             body.billDiscountPaise,
             registered,
+            interState,
           );
         } catch (err) {
           throw badRequest((err as Error).message);
@@ -156,6 +171,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         const used = new Map<string, number>();
         const paymentRows: { method: string; amount: number; reference: string; creditNoteId: string | null }[] = [];
         for (const p of body.payments) {
+          if (p.method === 'udhaar') continue; // one combined row below
           if (p.method !== 'store_credit') {
             paymentRows.push({ method: p.method, amount: p.amountPaise, reference: p.reference, creditNoteId: null });
             continue;
@@ -169,6 +185,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           used.set(note.id, (used.get(note.id) ?? 0) + p.amountPaise);
           paymentRows.push({ method: p.method, amount: p.amountPaise, reference: ref, creditNoteId: note.id });
         }
+        if (udhaar > 0) paymentRows.push({ method: 'udhaar', amount: udhaar, reference: '', creditNoteId: null });
 
         const now = new Date();
         const fy = financialYear(now);
@@ -177,11 +194,13 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
 
         const b = await tx.query<{ id: string }>(
           `INSERT INTO bills(org_id, store_id, invoice_no, customer_id, cashier_id, gross_paise, discount_paise, taxable_paise,
-                             cgst_paise, sgst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+                             cgst_paise, sgst_paise, igst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at,
+                             buyer_gstin, buyer_name, place_of_supply)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
           [
             user.orgId, storeId, invoiceNo, body.customerId ?? null, user.id, totals.gross, totals.discount, totals.taxable,
-            totals.cgst, totals.sgst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
+            totals.cgst, totals.sgst, totals.igst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
+            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply,
           ],
         );
         const id = b.rows[0]!.id;
@@ -193,9 +212,9 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           const label = [v.size, v.colour].filter(Boolean).join(' / ');
           await tx.query(
             `INSERT INTO bill_lines(bill_id, line_no, variant_id, product_name, variant_label, hsn, qty, unit_price_paise, gross_paise,
-                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-            [id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst],
+                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+            [id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst],
           );
         }
 
@@ -206,6 +225,13 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         }
         for (const [noteId, amount] of used) {
           await tx.query('UPDATE credit_notes SET balance_paise = balance_paise - $2 WHERE id = $1', [noteId, amount]);
+        }
+        if (udhaar > 0) {
+          await changeKhata(tx, { orgId: user.orgId, customerId: body.customerId!, storeId, kind: 'sale', amountPaise: udhaar, billId: id, userId: user.id, note: invoiceNo });
+        }
+        // Remember a B2B buyer's GSTIN on their customer record for next time.
+        if (body.buyer && body.customerId) {
+          await tx.query('UPDATE customers SET gstin = $2, business_name = $3 WHERE id = $1', [body.customerId, body.buyer.gstin, body.buyer.name]);
         }
 
         // Take stock out, one row per item, in a fixed order (no deadlocks between tills).
@@ -283,7 +309,8 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     try {
       await withTx(app.db, async (tx) => {
         const bres = await tx.query(
-          `SELECT b.id, b.store_id, b.customer_id, s.code FROM bills b JOIN stores s ON s.id = b.store_id
+          `SELECT b.id, b.store_id, b.customer_id, b.igst_paise, b.buyer_gstin, b.place_of_supply, s.code, COALESCE(left(s.gstin, 2), s.state_code) AS store_state
+             FROM bills b JOIN stores s ON s.id = b.store_id
             WHERE b.id = $1 AND b.org_id = $2 AND ($3::uuid IS NULL OR b.store_id = $3) FOR UPDATE OF b`,
           [id, user.orgId, storeScope(user)],
         );
@@ -294,13 +321,15 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         for (const l of body.lines) requested.set(l.billLineId, (requested.get(l.billLineId) ?? 0) + l.qty);
 
         const lres = await tx.query(
-          `SELECT id, variant_id, qty, returned_qty, net_paise, taxable_paise, cgst_paise, sgst_paise, gst_rate_bp, product_name
+          `SELECT id, variant_id, qty, returned_qty, net_paise, taxable_paise, cgst_paise, sgst_paise, igst_paise, gst_rate_bp, product_name
              FROM bill_lines WHERE bill_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE`,
           [id, [...requested.keys()]],
         );
         if (lres.rows.length !== requested.size) throw notFound('One of the bill items');
 
-        const out: { line: (typeof lres.rows)[number]; q: number; net: number; taxable: number; cgst: number; sgst: number }[] = [];
+        // Credit notes follow the original bill: IGST if it was an inter-state sale.
+        const interState = !!bill.buyer_gstin && !!bill.store_state && bill.place_of_supply !== bill.store_state;
+        const out: { line: (typeof lres.rows)[number]; q: number; net: number; taxable: number; cgst: number; sgst: number; igst: number }[] = [];
         for (const line of lres.rows) {
           const q = requested.get(line.id)!;
           const remaining = line.qty - line.returned_qty;
@@ -309,15 +338,18 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
             // Last pieces of this line: refund exactly what is left, so totals always reconcile to the paisa.
             const prev = await tx.query(
               `SELECT COALESCE(sum(net_paise),0) AS net, COALESCE(sum(taxable_paise),0) AS taxable,
-                      COALESCE(sum(cgst_paise),0) AS cgst, COALESCE(sum(sgst_paise),0) AS sgst
+                      COALESCE(sum(cgst_paise),0) AS cgst, COALESCE(sum(sgst_paise),0) AS sgst, COALESCE(sum(igst_paise),0) AS igst
                  FROM credit_note_lines WHERE bill_line_id = $1`,
               [line.id],
             );
             const p = prev.rows[0]!;
-            out.push({ line, q, net: line.net_paise - p.net, taxable: line.taxable_paise - p.taxable, cgst: line.cgst_paise - p.cgst, sgst: line.sgst_paise - p.sgst });
+            out.push({
+              line, q, net: line.net_paise - p.net, taxable: line.taxable_paise - p.taxable,
+              cgst: line.cgst_paise - p.cgst, sgst: line.sgst_paise - p.sgst, igst: line.igst_paise - p.igst,
+            });
           } else {
             const net = Math.round((line.net_paise * q) / line.qty);
-            out.push({ line, q, net, ...splitInclusive(net, line.gst_rate_bp) });
+            out.push({ line, q, net, ...splitInclusive(net, line.gst_rate_bp, interState) });
           }
         }
 
@@ -326,22 +358,27 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         const fy = financialYear(new Date());
         const seq = await nextDocNumber(tx, bill.store_id, 'credit_note', fy);
         const noteNo = `${bill.code}/CN${fy}/${seq}`;
+        if (body.refundMethod === 'khata' && !bill.customer_id) throw badRequest('This bill has no customer, so the return cannot go against a khata.');
         const cn = await tx.query<{ id: string }>(
-          `INSERT INTO credit_notes(org_id, store_id, note_no, bill_id, customer_id, taxable_paise, cgst_paise, sgst_paise, round_off_paise,
+          `INSERT INTO credit_notes(org_id, store_id, note_no, bill_id, customer_id, taxable_paise, cgst_paise, sgst_paise, igst_paise, round_off_paise,
                                     total_paise, refund_method, balance_paise, reason, idempotency_key, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
           [
             user.orgId, bill.store_id, noteNo, id, bill.customer_id,
             out.reduce((a, o) => a + o.taxable, 0), out.reduce((a, o) => a + o.cgst, 0), out.reduce((a, o) => a + o.sgst, 0),
-            roundOff, total, body.refundMethod, body.refundMethod === 'store_credit' ? total : 0, body.reason, body.idempotencyKey, user.id,
+            out.reduce((a, o) => a + o.igst, 0), roundOff, total, body.refundMethod, body.refundMethod === 'store_credit' ? total : 0,
+            body.reason, body.idempotencyKey, user.id,
           ],
         );
         const cnId = cn.rows[0]!.id;
+        if (body.refundMethod === 'khata' && total > 0) {
+          await changeKhata(tx, { orgId: user.orgId, customerId: bill.customer_id, storeId: bill.store_id, kind: 'return', amountPaise: -total, creditNoteId: cnId, userId: user.id, note: noteNo });
+        }
         for (const o of out) {
           await tx.query(
-            `INSERT INTO credit_note_lines(credit_note_id, bill_line_id, variant_id, qty, gst_rate_bp, net_paise, taxable_paise, cgst_paise, sgst_paise)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [cnId, o.line.id, o.line.variant_id, o.q, o.line.gst_rate_bp, o.net, o.taxable, o.cgst, o.sgst],
+            `INSERT INTO credit_note_lines(credit_note_id, bill_line_id, variant_id, qty, gst_rate_bp, net_paise, taxable_paise, cgst_paise, sgst_paise, igst_paise)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [cnId, o.line.id, o.line.variant_id, o.q, o.line.gst_rate_bp, o.net, o.taxable, o.cgst, o.sgst, o.igst],
           );
           await tx.query('UPDATE bill_lines SET returned_qty = returned_qty + $2 WHERE id = $1', [o.line.id, o.q]);
         }

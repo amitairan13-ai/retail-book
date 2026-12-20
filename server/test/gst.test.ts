@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, computeBill, gstRateFor, roundToRupee, splitInclusive } from '../src/gst.js';
+import { allocate, amountInWords, computeBill, gstRateFor, roundToRupee, splitInclusive } from '../src/gst.js';
 import { financialYear, istDate, istRange } from '../src/dates.js';
 
 describe('apparel GST slab', () => {
@@ -29,8 +29,8 @@ describe('splitInclusive', () => {
     }
   });
   it('matches hand calculation', () => {
-    expect(splitInclusive(105_000, 500)).toEqual({ taxable: 100_000, cgst: 2_500, sgst: 2_500 });
-    expect(splitInclusive(118_000, 1800)).toEqual({ taxable: 100_000, cgst: 9_000, sgst: 9_000 });
+    expect(splitInclusive(105_000, 500)).toEqual({ taxable: 100_000, cgst: 2_500, sgst: 2_500, igst: 0 });
+    expect(splitInclusive(118_000, 1800)).toEqual({ taxable: 100_000, cgst: 9_000, sgst: 9_000, igst: 0 });
   });
   it('rejects bad amounts', () => {
     expect(() => splitInclusive(-1, 500)).toThrow();
@@ -76,10 +76,40 @@ describe('computeBill', () => {
     expect(after.total).toBe(250_000);
   });
 
+  it('inter-state B2B bills put all tax in IGST, and still reconcile', () => {
+    const b = computeBill([line(149_900, 2), line(349_900), line(59_950, 3, 1_000)], 12_345, true, true);
+    expect(b.cgst).toBe(0);
+    expect(b.sgst).toBe(0);
+    expect(b.igst).toBeGreaterThan(0);
+    expect(b.taxable + b.igst + b.roundOff).toBe(b.total);
+    const intra = computeBill([line(149_900, 2), line(349_900), line(59_950, 3, 1_000)], 12_345, true, false);
+    expect(intra.cgst + intra.sgst).toBe(b.igst);
+    expect(intra.total).toBe(b.total);
+  });
+
+  it('matches the worked example in the textile POS spec (saree, shirts, blazer)', () => {
+    // Saree is HSN 5007 (silk fabric): flat 5% whatever the price. Shirts and blazer follow the apparel slab.
+    const saree = { qty: 1, unitPricePaise: 630_000, lineDiscountPaise: 0, gstMode: 'fixed' as const, fixedRateBp: 500 };
+    const b = computeBill([saree, line(129_900, 2), line(590_000)], 0, true);
+    expect(b.lines.map((l) => l.rateBp)).toEqual([500, 500, 1800]);
+    expect(b.lines.map((l) => l.taxable)).toEqual([600_000, 247_429, 500_000]);
+    expect(b.total).toBe(1_479_800);
+  });
+
   it('refuses discounts larger than the amount', () => {
     expect(() => computeBill([line(1_000, 1, 2_000)], 0, true)).toThrow(/line discount/);
     expect(() => computeBill([line(1_000)], 2_000, true)).toThrow(/bill discount/);
     expect(() => computeBill([], 0, true)).toThrow();
+  });
+});
+
+describe('amountInWords', () => {
+  it('writes rupees in the Indian system', () => {
+    expect(amountInWords(1_529_300)).toBe('Rupees fifteen thousand two hundred ninety-three only');
+    expect(amountInWords(0)).toBe('Rupees zero only');
+    expect(amountInWords(100)).toBe('Rupees one only');
+    expect(amountInWords(12_345_678_90)).toBe('Rupees one crore twenty-three lakh forty-five thousand six hundred seventy-eight and ninety paise only');
+    expect(amountInWords(5_050)).toBe('Rupees fifty and fifty paise only');
   });
 });
 

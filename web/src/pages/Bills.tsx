@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { get, newKey, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { dateTime, methodName, money, rate, todayIst } from '../format';
 import { Icon } from '../components/Icon';
+import { amountInWords } from '../../../server/src/gst';
 
 export function BillsPage() {
   const { storeId } = useSession();
@@ -78,9 +79,138 @@ function whatsappText(b: any): string {
     '',
     b.discountPaise > 0 ? `You saved ${money(b.discountPaise)}` : '',
     `*Total ${money(b.totalPaise)}*`,
+    ...b.payments.filter((p: any) => p.method === 'udhaar').map((p: any) => `On khata: ${money(p.amountPaise)}${b.customer ? ` · balance ${money(b.customer.khataBalancePaise)}` : ''}`),
     'Thank you for shopping with us!',
   ];
   return lines.filter((l, i) => l !== '' || i < lines.length).join('\n');
+}
+
+/** GST by rate, as printed under the lines of an Indian tax invoice. */
+function gstByRate(b: any) {
+  const m = new Map<number, { rateBp: number; taxable: number; cgst: number; sgst: number; igst: number }>();
+  for (const l of b.lines) {
+    const r = m.get(l.gstRateBp) ?? { rateBp: l.gstRateBp, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+    r.taxable += l.taxablePaise;
+    r.cgst += l.cgstPaise;
+    r.sgst += l.sgstPaise;
+    r.igst += l.igstPaise ?? 0;
+    m.set(l.gstRateBp, r);
+  }
+  return [...m.values()].sort((a, c) => a.rateBp - c.rateBp);
+}
+
+const isInter = (b: any) => (b.igstPaise ?? 0) > 0 || (!!b.buyerGstin && !!b.store.stateCode && b.placeOfSupply !== b.store.stateCode);
+const payLabel = (method: string) => (method === 'udhaar' ? 'Udhaar (on khata)' : methodName[method]);
+
+function GstSummary({ b }: { b: any }) {
+  const rows = gstByRate(b);
+  const inter = isInter(b);
+  if (!b.isTaxInvoice || rows.length === 0) return null;
+  return (
+    <table className="r-gst">
+      <thead>
+        <tr>
+          <th>GST rate</th>
+          <th className="num">Taxable</th>
+          {inter ? <th className="num">IGST</th> : (
+            <>
+              <th className="num">CGST</th>
+              <th className="num">SGST</th>
+            </>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.rateBp}>
+            <td>{rate(r.rateBp)}</td>
+            <td className="num">{money(r.taxable)}</td>
+            {inter ? <td className="num">{money(r.igst)}</td> : (
+              <>
+                <td className="num">{money(r.cgst)}</td>
+                <td className="num">{money(r.sgst)}</td>
+              </>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function TaxTotals({ b }: { b: any }) {
+  return (
+    <>
+      {b.discountPaise > 0 ? (
+        <>
+          <dt>Gross</dt>
+          <dd>{money(b.grossPaise)}</dd>
+          <dt>Discount</dt>
+          <dd>−{money(b.discountPaise)}</dd>
+        </>
+      ) : null}
+      {b.isTaxInvoice ? (
+        <>
+          <dt>Taxable value</dt>
+          <dd>{money(b.taxablePaise)}</dd>
+          {isInter(b) ? (
+            <>
+              <dt>IGST</dt>
+              <dd>{money(b.igstPaise)}</dd>
+            </>
+          ) : (
+            <>
+              <dt>CGST</dt>
+              <dd>{money(b.cgstPaise)}</dd>
+              <dt>SGST</dt>
+              <dd>{money(b.sgstPaise)}</dd>
+            </>
+          )}
+        </>
+      ) : null}
+      {b.roundOffPaise !== 0 ? (
+        <>
+          <dt>Round off</dt>
+          <dd>{money(b.roundOffPaise)}</dd>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function BuyerLines({ b }: { b: any }) {
+  return (
+    <>
+      {b.buyerGstin ? (
+        <>
+          <div>
+            <strong>{b.buyerName}</strong>
+          </div>
+          <div>GSTIN: {b.buyerGstin}</div>
+        </>
+      ) : null}
+      {b.customer ? (
+        <div>
+          {b.customer.name ? `${b.customer.name} · ` : ''}
+          {b.customer.mobile}
+        </div>
+      ) : !b.buyerGstin ? (
+        <div>Walk-in customer</div>
+      ) : null}
+      {b.placeOfSupply ? (
+        <div className="small">
+          Place of supply: {b.placeOfSupply}
+          {b.store.stateCode ? (b.placeOfSupply === b.store.stateCode ? ' (same state)' : ' (other state)') : ''}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function KhataNote({ b }: { b: any }) {
+  const udhaar = b.payments.find((p: any) => p.method === 'udhaar');
+  if (!udhaar || !b.customer) return null;
+  return <div className="small">Khata balance now: {money(b.customer.khataBalancePaise)}</div>;
 }
 
 export function Receipt({ bill: b }: { bill: any }) {
@@ -98,10 +228,9 @@ export function Receipt({ bill: b }: { bill: any }) {
         <span>No: {b.invoiceNo}</span>
         <span>{dateTime(b.createdAt)}</span>
       </div>
-      {b.customer ? (
-        <div className="r-meta">
-          <span>Customer: {b.customer.name || '-'}</span>
-          <span>{b.customer.mobile}</span>
+      {b.customer || b.buyerGstin ? (
+        <div className="r-buyer">
+          <BuyerLines b={b} />
         </div>
       ) : null}
       <table className="r-lines">
@@ -133,41 +262,126 @@ export function Receipt({ bill: b }: { bill: any }) {
         </tbody>
       </table>
       <dl className="totals r-totals">
-        {b.discountPaise > 0 ? (
-          <>
-            <dt>Gross</dt>
-            <dd>{money(b.grossPaise)}</dd>
-            <dt>Discount</dt>
-            <dd>−{money(b.discountPaise)}</dd>
-          </>
-        ) : null}
-        {b.isTaxInvoice ? (
-          <>
-            <dt>Taxable value</dt>
-            <dd>{money(b.taxablePaise)}</dd>
-            <dt>CGST</dt>
-            <dd>{money(b.cgstPaise)}</dd>
-            <dt>SGST</dt>
-            <dd>{money(b.sgstPaise)}</dd>
-          </>
-        ) : null}
-        {b.roundOffPaise !== 0 ? (
-          <>
-            <dt>Round off</dt>
-            <dd>{money(b.roundOffPaise)}</dd>
-          </>
-        ) : null}
+        <TaxTotals b={b} />
         <dt className="grand">Total</dt>
         <dd className="grand">{money(b.totalPaise)}</dd>
       </dl>
+      <div className="small r-words">{amountInWords(b.totalPaise)}</div>
+      <GstSummary b={b} />
       <div className="r-pay">
         {b.payments.map((p: any, i: number) => (
           <div key={i}>
-            {methodName[p.method]} {money(p.amountPaise)} {p.reference ? `(${p.reference})` : ''}
+            {payLabel(p.method)} {money(p.amountPaise)} {p.reference ? `(${p.reference})` : ''}
           </div>
         ))}
+        <KhataNote b={b} />
       </div>
+      {b.terms ? <div className="r-terms">{b.terms}</div> : null}
       <div className="center small">Prices include GST. Thank you, visit again!</div>
+    </div>
+  );
+}
+
+/** Full-page A4 tax invoice: what a B2B buyer or a CA expects. */
+export function InvoiceA4({ bill: b }: { bill: any }) {
+  const inter = isInter(b);
+  return (
+    <div className="invoice">
+      <div className="inv-head">
+        <div>
+          <h1>{b.businessName}</h1>
+          <div>{b.store.name}</div>
+          {b.store.address ? <div>{b.store.address}</div> : null}
+          {b.store.gstin ? (
+            <div>
+              GSTIN {b.store.gstin} · State code {b.store.stateCode}
+            </div>
+          ) : null}
+          {b.store.phone ? <div>Phone {b.store.phone}</div> : null}
+        </div>
+        <div className="inv-doc">
+          <strong>{b.isTaxInvoice ? 'TAX INVOICE' : 'BILL OF SUPPLY'}</strong>
+          <div>Invoice no. {b.invoiceNo}</div>
+          <div>Date {dateTime(b.createdAt)}</div>
+        </div>
+      </div>
+      <div className="inv-parties">
+        <div>
+          <div className="inv-label">Billed to {b.buyerGstin ? '(B2B)' : '(B2C)'}</div>
+          <BuyerLines b={b} />
+        </div>
+        <div>
+          <div className="inv-label">Payment</div>
+          {b.payments.map((p: any, i: number) => (
+            <div key={i}>
+              {payLabel(p.method)} · {money(p.amountPaise)} {p.reference ? `(${p.reference})` : ''}
+            </div>
+          ))}
+          <KhataNote b={b} />
+          <div className="small muted">Cashier {b.cashierName}</div>
+        </div>
+      </div>
+      <table className="inv-lines">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Item</th>
+            <th>HSN</th>
+            <th className="num">Qty</th>
+            <th className="num">Rate</th>
+            {b.discountPaise > 0 ? <th className="num">Discount</th> : null}
+            {b.isTaxInvoice ? (
+              <>
+                <th className="num">Taxable</th>
+                <th className="num">GST</th>
+                <th className="num">{inter ? 'IGST' : 'GST'} ₹</th>
+              </>
+            ) : null}
+            <th className="num">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {b.lines.map((l: any) => (
+            <tr key={l.id}>
+              <td>{l.lineNo}</td>
+              <td>
+                {l.productName}
+                {l.variantLabel ? <div className="small muted">{l.variantLabel}</div> : null}
+              </td>
+              <td>{l.hsn}</td>
+              <td className="num">{l.qty}</td>
+              <td className="num">{money(l.unitPricePaise)}</td>
+              {b.discountPaise > 0 ? <td className="num">{l.discountPaise ? money(l.discountPaise) : ''}</td> : null}
+              {b.isTaxInvoice ? (
+                <>
+                  <td className="num">{money(l.taxablePaise)}</td>
+                  <td className="num">{rate(l.gstRateBp)}</td>
+                  <td className="num">{money(l.cgstPaise + l.sgstPaise + (l.igstPaise ?? 0))}</td>
+                </>
+              ) : null}
+              <td className="num">{money(l.netPaise)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="inv-foot">
+        <div>
+          <GstSummary b={b} />
+          <div className="r-words">In words: {amountInWords(b.totalPaise)}.</div>
+          {b.terms ? <div className="r-terms">{b.terms}</div> : null}
+        </div>
+        <div>
+          <dl className="totals">
+            <TaxTotals b={b} />
+            <dt className="grand">Total</dt>
+            <dd className="grand">{money(b.totalPaise)}</dd>
+          </dl>
+          <div className="inv-sign">
+            <div>For {b.businessName}</div>
+            <div style={{ marginTop: '2.5rem' }}>Authorised signatory</div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -179,12 +393,33 @@ export function BillDetailPage() {
   const { canManage } = useSession();
   const { data, error, loading, reload, setData } = useLoad(() => get(`/bills/${id}`), [id]);
   const [returning, setReturning] = useState(false);
+  const [format, setFormat] = useState<'receipt' | 'a4' | null>(() => {
+    const f = localStorage.getItem('rb.printFormat');
+    return f === 'a4' || f === 'receipt' ? f : null;
+  });
   const isNew = params.get('new') === '1';
+  const autoPrint = params.get('print') === '1';
+  const printed = useRef(false);
+  // F10 on the billing screen: print as soon as the saved bill is on screen, once.
+  useEffect(() => {
+    if (autoPrint && data && !printed.current) {
+      printed.current = true;
+      const t = setTimeout(() => window.print(), 150);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [autoPrint, data]);
   if (loading && !data) return <Loading />;
   if (error) return <Alert onRetry={reload}>{error}</Alert>;
   const b = data!.bill;
   const canReturn = canManage && b.lines.some((l: any) => l.returnedQty < l.qty);
   const wa = `https://wa.me/${b.customer ? '91' + b.customer.mobile : ''}?text=${encodeURIComponent(whatsappText(b))}`;
+  // B2B buyers usually want the full A4 invoice; walk-in customers the counter receipt.
+  const shown = format ?? (b.buyerGstin ? 'a4' : 'receipt');
+  const pickFormat = (f: 'receipt' | 'a4') => {
+    setFormat(f);
+    localStorage.setItem('rb.printFormat', f);
+  };
 
   return (
     <div>
@@ -207,10 +442,16 @@ export function BillDetailPage() {
         ) : null}
       </PageHead>
       {isNew ? <Alert kind="success">Sale complete. {money(b.totalPaise)} collected.</Alert> : null}
-      <div className="bill-layout">
-        <div className="card print-area">
-          <Receipt bill={b} />
-        </div>
+      <div className="seg print-switch no-print" role="group" aria-label="Print format">
+        <button type="button" className={shown === 'receipt' ? 'on' : ''} aria-pressed={shown === 'receipt'} onClick={() => pickFormat('receipt')}>
+          Receipt (80 mm)
+        </button>
+        <button type="button" className={shown === 'a4' ? 'on' : ''} aria-pressed={shown === 'a4'} onClick={() => pickFormat('a4')}>
+          A4 invoice
+        </button>
+      </div>
+      <div className={shown === 'a4' ? 'bill-layout bill-layout-a4' : 'bill-layout'}>
+        <div className={`card print-area ${shown === 'a4' ? 'print-a4' : ''}`}>{shown === 'a4' ? <InvoiceA4 bill={b} /> : <Receipt bill={b} />}</div>
         {b.creditNotes.length > 0 ? (
           <div className="card no-print">
             <h2>Returns</h2>
@@ -285,6 +526,7 @@ function ReturnModal({ bill, onClose, onDone }: { bill: any; onClose: () => void
         <option value="cash">Cash</option>
         <option value="upi">UPI</option>
         <option value="card">Card</option>
+        {bill.customer && bill.customer.khataBalancePaise > 0 ? <option value="khata">Reduce khata (owes {money(bill.customer.khataBalancePaise)})</option> : null}
       </Select>
       <div className="field">
         <label htmlFor="ret-reason">Reason</label>

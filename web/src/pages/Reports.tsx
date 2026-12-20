@@ -83,6 +83,7 @@ export function ReportsPage() {
           <Stat label="Average bill" value={money0(s.averageBillPaise)} />
           <Stat label="Returns" value={money0(s.returnsPaise)} />
           <Stat label="Discounts given" value={money0(s.discountPaise)} />
+          <Stat label="Khata to collect (all time)" value={money0(s.khataOutstandingPaise ?? 0)} />
         </div>
       ) : null}
 
@@ -96,6 +97,12 @@ export function ReportsPage() {
                   {s.payments.map((p: any) => (
                     <tr key={p.method}>
                       <td>{methodName[p.method]}</td>
+                      <td className="num">{money(p.amountPaise)}</td>
+                    </tr>
+                  ))}
+                  {(s.khataCollected ?? []).map((p: any) => (
+                    <tr key={`k-${p.method}`}>
+                      <td>Khata collected · {methodName[p.method]}</td>
                       <td className="num">{money(p.amountPaise)}</td>
                     </tr>
                   ))}

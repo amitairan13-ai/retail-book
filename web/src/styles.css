@@ -322,3 +322,45 @@ td.actions { white-space: nowrap; text-align: right; }
   .admin-nav { order: 3; flex-basis: 100%; overflow-x: auto; flex-wrap: nowrap; }
   .admin-nav a { white-space: nowrap; }
 }
+
+/* Stage 1: B2B, khata, hold bills, A4 invoice */
+.side-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.side-head h2 { margin: 0; }
+.billing-side .side-head { margin-bottom: 0.5rem; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: #fff; font: inherit; font-size: 0.85rem; font-weight: 600; padding: 0.35rem 0.7rem; min-height: 36px; cursor: pointer; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button.on { background: var(--primary); color: #fff; }
+.b2b-box { background: var(--info-soft); border-radius: 8px; padding: 0.5rem 0.6rem; margin-top: 0.5rem; }
+.link-btn { background: none; border: 0; color: var(--primary); font: inherit; font-weight: 600; cursor: pointer; padding: 0.2rem; text-align: left; }
+.link-btn:disabled { color: var(--muted); cursor: default; }
+.hold-row { margin-top: 0.4rem; }
+.held-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
+.held-actions { display: flex; gap: 0.25rem; flex: none; }
+.print-switch { margin-bottom: 0.75rem; }
+.r-words { margin-top: 0.4rem; font-style: italic; }
+.r-terms { margin-top: 0.6rem; white-space: pre-line; font-size: 0.8rem; color: var(--muted); }
+.r-gst { width: 100%; margin-top: 0.5rem; font-size: 0.8rem; }
+.r-gst th, .r-gst td { padding: 0.15rem 0.2rem; }
+.r-buyer { margin-top: 0.4rem; padding: 0.35rem 0; border-top: 1px dashed var(--border); }
+
+.invoice { font-size: 0.9rem; max-width: 900px; }
+.inv-head { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 2px solid var(--text); padding-bottom: 0.6rem; }
+.inv-head h1 { font-size: 1.4rem; }
+.inv-doc { text-align: right; }
+.inv-doc strong { font-size: 1.1rem; letter-spacing: 0.06em; display: block; }
+.inv-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 0.75rem 0; }
+.inv-parties > div { border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.75rem; }
+.inv-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; }
+.invoice table.inv-lines th { background: #f1f5f9; }
+.invoice table.inv-lines td, .invoice table.inv-lines th { padding: 0.35rem 0.4rem; }
+.inv-foot { display: grid; grid-template-columns: 1fr 300px; gap: 1rem; margin-top: 0.75rem; align-items: start; }
+.inv-sign { text-align: right; margin-top: 2.5rem; }
+@media (max-width: 700px) { .inv-parties, .inv-foot { grid-template-columns: 1fr; } }
+@media print {
+  .print-area.print-a4 { width: auto; font-size: 10pt; }
+  .print-a4 .invoice { max-width: none; }
+  .print-a4 .inv-lines th { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+.bill-layout.bill-layout-a4 { grid-template-columns: 1fr; }
+.row-actions { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; justify-content: flex-end; }

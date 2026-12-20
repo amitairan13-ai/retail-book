@@ -33,4 +33,4 @@ export function todayIst(offsetDays = 0): string {
 export const variantLabel = (v: { size?: string; colour?: string }) => [v.size, v.colour].filter(Boolean).join(' / ');
 
 export const roleName: Record<string, string> = { owner: 'Owner', manager: 'Store manager', cashier: 'Cashier' };
-export const methodName: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', store_credit: 'Store credit' };
+export const methodName: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', store_credit: 'Store credit', udhaar: 'Udhaar (on khata)', khata: 'Against khata' };

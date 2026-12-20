@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { get, qs } from '../api';
 import { Alert, Empty, Loading, PageHead, Pager, useDebounced, useLoad } from '../components/ui';
 import { dateOnly, dateTime, money } from '../format';
+import { KhataLedger } from './Khata';
 
 export function CustomersPage() {
   const [q, setQ] = useState('');
@@ -38,6 +39,7 @@ export function CustomersPage() {
                     <td>
                       <Link to={`/customers/${c.id}`}>{c.name || c.mobile}</Link>
                       {c.name ? <div className="muted small">{c.mobile}</div> : null}
+                      {c.khataBalancePaise > 0 ? <span className="badge">Owes {money(c.khataBalancePaise)}</span> : null}
                     </td>
                     <td className="num">{c.billCount}</td>
                     <td className="num">{money(c.totalSpentPaise)}</td>
@@ -72,6 +74,12 @@ export function CustomerDetailPage() {
           Store credit available: {c.openCredit.map((n: any) => `${n.noteNo} (${money(n.balancePaise)})`).join(', ')}
         </Alert>
       ) : null}
+      {c.gstin ? (
+        <p className="muted">
+          {c.businessName} · GSTIN {c.gstin}
+        </p>
+      ) : null}
+      <KhataLedger customerId={c.id} name={c.name} mobile={c.mobile} />
       {c.bills.length ? (
         <div className="table-wrap">
           <table>

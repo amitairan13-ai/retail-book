@@ -33,7 +33,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   app.get('/reports/summary', async (req) => {
     const { user, storeId, range } = await scope(req);
     const args = [user.orgId, storeId, range.start, range.end];
-    const [sales, returns, payments, daily, refunds] = await Promise.all([
+    const [sales, returns, payments, daily, refunds, khata] = await Promise.all([
       app.db.query(
         `SELECT count(*)::int AS bills, COALESCE(sum(total_paise),0) AS total, COALESCE(sum(discount_paise),0) AS discount,
                 COALESCE((SELECT sum(bl.qty) FROM bill_lines bl JOIN bills b2 ON b2.id = bl.bill_id
@@ -69,6 +69,16 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
           GROUP BY 1 ORDER BY 1`,
         args,
       ),
+      // Udhaar collected in this period (money in hand, by how it was paid) and total still owed today.
+      app.db.query(
+        `SELECT
+           COALESCE((SELECT json_agg(x ORDER BY x.method) FROM (
+              SELECT method, -sum(amount_paise) AS "amountPaise" FROM khata_entries
+               WHERE org_id = $1 AND kind = 'payment' AND ($2::uuid IS NULL OR store_id = $2) AND created_at >= $3 AND created_at < $4
+               GROUP BY method) x), '[]'::json) AS collected,
+           (SELECT COALESCE(sum(khata_balance_paise), 0) FROM customers WHERE org_id = $1) AS outstanding`,
+        args,
+      ),
     ]);
     const s = sales.rows[0]!;
     const r = returns.rows[0]!;
@@ -85,6 +95,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
       averageBillPaise: s.bills ? Math.round(s.total / s.bills) : 0,
       payments: payments.rows.map((p) => ({ method: p.method, amountPaise: p.amount })),
       refunds: refunds.rows.map((p) => ({ method: p.method, amountPaise: p.amount })),
+      khataCollected: (khata.rows[0]!.collected as { method: string; amountPaise: number }[]).map((k) => ({ method: k.method, amountPaise: Number(k.amountPaise) })),
+      khataOutstandingPaise: khata.rows[0]!.outstanding,
       daily: daily.rows.map((d) => ({ day: d.day, salesPaise: d.sales, bills: d.bills, returnsPaise: d.returns, netPaise: d.sales - d.returns })),
     };
   });
@@ -113,34 +125,36 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   app.get('/reports/gst', async (req) => {
     const { user, storeId, range } = await scope(req);
     const args = [user.orgId, storeId, range.start, range.end];
-    const [byRate, byHsn, docs] = await Promise.all([
+    const [byRate, byHsn, docs, b2b] = await Promise.all([
       app.db.query(
         `WITH x AS (
-           SELECT bl.gst_rate_bp AS rate, bl.taxable_paise AS taxable, bl.cgst_paise AS cgst, bl.sgst_paise AS sgst, 1 AS sign
+           SELECT bl.gst_rate_bp AS rate, bl.taxable_paise AS taxable, bl.cgst_paise AS cgst, bl.sgst_paise AS sgst, bl.igst_paise AS igst, 1 AS sign
              FROM bill_lines bl JOIN bills b ON b.id = bl.bill_id
             WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2) AND b.created_at >= $3 AND b.created_at < $4
            UNION ALL
-           SELECT cl.gst_rate_bp, cl.taxable_paise, cl.cgst_paise, cl.sgst_paise, -1
+           SELECT cl.gst_rate_bp, cl.taxable_paise, cl.cgst_paise, cl.sgst_paise, cl.igst_paise, -1
              FROM credit_note_lines cl JOIN credit_notes cn ON cn.id = cl.credit_note_id
             WHERE cn.org_id = $1 AND ($2::uuid IS NULL OR cn.store_id = $2) AND cn.created_at >= $3 AND cn.created_at < $4)
          SELECT rate AS "rateBp",
                 sum(taxable) FILTER (WHERE sign = 1) AS "salesTaxablePaise",
                 COALESCE(sum(taxable) FILTER (WHERE sign = -1), 0) AS "returnsTaxablePaise",
-                sum(taxable * sign) AS "netTaxablePaise", sum(cgst * sign) AS "cgstPaise", sum(sgst * sign) AS "sgstPaise"
+                sum(taxable * sign) AS "netTaxablePaise", sum(cgst * sign) AS "cgstPaise", sum(sgst * sign) AS "sgstPaise",
+                sum(igst * sign) AS "igstPaise"
            FROM x GROUP BY rate ORDER BY rate`,
         args,
       ),
       app.db.query(
         `WITH x AS (
-           SELECT bl.hsn, bl.gst_rate_bp AS rate, bl.qty, bl.net_paise AS net, bl.taxable_paise AS taxable, bl.cgst_paise AS cgst, bl.sgst_paise AS sgst
+           SELECT bl.hsn, bl.gst_rate_bp AS rate, bl.qty, bl.net_paise AS net, bl.taxable_paise AS taxable, bl.cgst_paise AS cgst, bl.sgst_paise AS sgst,
+                  bl.igst_paise AS igst
              FROM bill_lines bl JOIN bills b ON b.id = bl.bill_id
             WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2) AND b.created_at >= $3 AND b.created_at < $4
            UNION ALL
-           SELECT bl.hsn, cl.gst_rate_bp, -cl.qty, -cl.net_paise, -cl.taxable_paise, -cl.cgst_paise, -cl.sgst_paise
+           SELECT bl.hsn, cl.gst_rate_bp, -cl.qty, -cl.net_paise, -cl.taxable_paise, -cl.cgst_paise, -cl.sgst_paise, -cl.igst_paise
              FROM credit_note_lines cl JOIN credit_notes cn ON cn.id = cl.credit_note_id JOIN bill_lines bl ON bl.id = cl.bill_line_id
             WHERE cn.org_id = $1 AND ($2::uuid IS NULL OR cn.store_id = $2) AND cn.created_at >= $3 AND cn.created_at < $4)
          SELECT hsn, rate AS "rateBp", sum(qty)::int AS qty, sum(net) AS "totalValuePaise", sum(taxable) AS "taxablePaise",
-                sum(cgst) AS "cgstPaise", sum(sgst) AS "sgstPaise"
+                sum(cgst) AS "cgstPaise", sum(sgst) AS "sgstPaise", sum(igst) AS "igstPaise"
            FROM x GROUP BY hsn, rate ORDER BY hsn, rate`,
         args,
       ),
@@ -152,12 +166,27 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
            FROM credit_notes WHERE org_id = $1 AND ($2::uuid IS NULL OR store_id = $2) AND created_at >= $3 AND created_at < $4`,
         args,
       ),
+      // GSTR-1 B2B section: one row per invoice to a registered buyer, split by rate.
+      app.db.query(
+        `SELECT b.invoice_no AS "invoiceNo", b.created_at AS "createdAt", b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName",
+                b.place_of_supply AS "placeOfSupply", b.total_paise AS "invoiceValuePaise", bl.gst_rate_bp AS "rateBp",
+                sum(bl.taxable_paise) AS "taxablePaise", sum(bl.cgst_paise) AS "cgstPaise", sum(bl.sgst_paise) AS "sgstPaise", sum(bl.igst_paise) AS "igstPaise"
+           FROM bills b JOIN bill_lines bl ON bl.bill_id = b.id
+          WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2) AND b.created_at >= $3 AND b.created_at < $4 AND b.buyer_gstin IS NOT NULL
+          GROUP BY b.id, bl.gst_rate_bp ORDER BY b.created_at, b.invoice_no, bl.gst_rate_bp`,
+        args,
+      ),
     ]);
     const totals = byRate.rows.reduce(
-      (a, r) => ({ taxablePaise: a.taxablePaise + r.netTaxablePaise, cgstPaise: a.cgstPaise + r.cgstPaise, sgstPaise: a.sgstPaise + r.sgstPaise }),
-      { taxablePaise: 0, cgstPaise: 0, sgstPaise: 0 },
+      (a, r) => ({
+        taxablePaise: a.taxablePaise + r.netTaxablePaise,
+        cgstPaise: a.cgstPaise + r.cgstPaise,
+        sgstPaise: a.sgstPaise + r.sgstPaise,
+        igstPaise: a.igstPaise + r.igstPaise,
+      }),
+      { taxablePaise: 0, cgstPaise: 0, sgstPaise: 0, igstPaise: 0 },
     );
-    return { from: range.from, to: range.to, byRate: byRate.rows, byHsn: byHsn.rows, documents: docs.rows, totals };
+    return { from: range.from, to: range.to, byRate: byRate.rows, byHsn: byHsn.rows, documents: docs.rows, b2b: b2b.rows, totals };
   });
 
   app.get('/reports/top-products', async (req) => {
