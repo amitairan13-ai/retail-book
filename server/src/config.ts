@@ -24,6 +24,17 @@ export interface Config {
   sessionDays: number;
   /** Set DATABASE_SSL=true when the database needs TLS (e.g. Railway public proxy). */
   dbSsl: boolean;
+  /** Opens the one-time admin setup page. Only used while no admin account exists. */
+  adminSetupKey: string | null;
+  /** Comma-separated IPs allowed to reach the admin console. Empty means any IP (login still needs password + code). */
+  adminAllowedIps: string[];
+}
+
+function adminSetupKey(): string | null {
+  const v = process.env.ADMIN_SETUP_KEY?.trim();
+  if (!v) return null;
+  if (v.length < 24) throw new Error('ADMIN_SETUP_KEY must be at least 24 characters (use a long random value)');
+  return v;
 }
 
 export function loadConfig(): Config {
@@ -36,5 +47,7 @@ export function loadConfig(): Config {
     dbPoolMax: intEnv('DB_POOL_MAX', 10),
     sessionDays: intEnv('SESSION_DAYS', 30),
     dbSsl: process.env.DATABASE_SSL === 'true',
+    adminSetupKey: adminSetupKey(),
+    adminAllowedIps: (process.env.ADMIN_ALLOWED_IPS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   };
 }

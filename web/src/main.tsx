@@ -1,16 +1,27 @@
-import { StrictMode } from 'react';
+import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { SessionProvider } from './session';
 import { App } from './App';
+import { Loading } from './components/ui';
 import './styles.css';
+
+// The admin console is a separate screen set with its own login; shops never download its code.
+const AdminApp = lazy(() => import('./admin/AdminApp').then((m) => ({ default: m.AdminApp })));
+const isAdmin = window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      <SessionProvider>
-        <App />
-      </SessionProvider>
+      {isAdmin ? (
+        <Suspense fallback={<Loading label="Opening admin console…" />}>
+          <AdminApp />
+        </Suspense>
+      ) : (
+        <SessionProvider>
+          <App />
+        </SessionProvider>
+      )}
     </BrowserRouter>
   </StrictMode>,
 );

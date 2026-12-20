@@ -10,6 +10,8 @@ async function start() {
     pool,
     isProduction: config.isProduction,
     sessionDays: config.sessionDays,
+    adminSetupKey: config.adminSetupKey,
+    adminAllowedIps: config.adminAllowedIps,
     logger: { level: process.env.LOG_LEVEL || 'info', redact: ['req.headers.cookie', 'req.headers.authorization'] },
   });
 

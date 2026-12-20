@@ -16,6 +16,7 @@ import { CustomersPage, CustomerDetailPage } from './pages/Customers';
 import { ReportsPage } from './pages/Reports';
 import { SettingsPage } from './pages/Settings';
 import { LabelsPage } from './pages/Labels';
+import { ForcePasswordChange } from './pages/ForcePasswordChange';
 
 type Role = 'owner' | 'manager' | 'cashier';
 const ALL: Role[] = ['owner', 'manager', 'cashier'];
@@ -76,6 +77,7 @@ export function App() {
       </Routes>
     );
   }
+  if (me.user.mustChangePassword) return <ForcePasswordChange />;
   const role = me.user.role;
   const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => i.roles.includes(role)) })).filter((g) => g.items.length);
   const flat = groups.flatMap((g) => g.items);

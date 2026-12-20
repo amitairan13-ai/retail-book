@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// Only for browser tests; a real server uses its own long random key.
+export const E2E_ADMIN_SETUP_KEY = 'e2e-admin-setup-key-0123456789';
+
 const port = Number(process.env.E2E_PORT ?? 3000);
 
 export default defineConfig({
@@ -24,6 +27,6 @@ export default defineConfig({
     url: `http://localhost:${port}/api/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
-    env: { PORT: String(port), NODE_ENV: 'development', AUTH_RATE_LIMIT: '200' },
+    env: { PORT: String(port), NODE_ENV: 'development', AUTH_RATE_LIMIT: '200', ADMIN_SETUP_KEY: E2E_ADMIN_SETUP_KEY },
   },
 });
