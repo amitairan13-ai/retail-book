@@ -267,7 +267,7 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
               COALESCE((SELECT sum(qty) FROM stock_levels s WHERE s.variant_id = v.id AND ($3::uuid IS NULL OR s.store_id = $3)), 0) AS stock
          FROM variants v JOIN products p ON p.id = v.product_id
         WHERE v.org_id = $1 AND v.active AND p.active
-          AND (p.name ILIKE $2 OR p.brand ILIKE $2 OR v.sku ILIKE $2 OR v.barcode ILIKE $2)
+          AND (p.name ILIKE $2 OR p.brand ILIKE $2 OR v.sku ILIKE $2 OR v.barcode ILIKE $2 OR concat_ws(' ', v.size, v.colour) ILIKE $2 OR p.hsn ILIKE $2)
         ORDER BY lower(p.name), v.size, v.colour LIMIT 30`,
       [user.orgId, like, storeId],
     );

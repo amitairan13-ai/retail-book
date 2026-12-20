@@ -21,12 +21,15 @@ async function signup(page: Page) {
   await page.getByLabel('Store code').fill('E2E');
   await page.getByLabel('GSTIN (optional)').fill('29ABCDE1234F1Z5');
   await page.getByRole('button', { name: 'Create my shop' }).click();
+  // The app opens on the dashboard (spec 6.0), then billing is one tab away.
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await go(page, 'Billing');
   await expect(page.getByPlaceholder(/Scan barcode/)).toBeVisible();
   return mobile;
 }
 
 async function addProductWithStock(page: Page, name: string, mrp: string, qty: string) {
-  await go(page, 'Items & stock');
+  await go(page, 'Items (add / edit)');
   await page.getByRole('link', { name: 'Add product' }).click();
   await page.getByLabel('Product name').fill(name);
   await page.getByLabel('HSN code').fill('6211');
@@ -38,7 +41,7 @@ async function addProductWithStock(page: Page, name: string, mrp: string, qty: s
   // Sell the M size: its barcode is in the row whose first cell is "M".
   const barcode = (await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'M', exact: true }) }).locator('td.mono').textContent())!.trim();
 
-  await go(page, 'Purchases');
+  await go(page, 'Purchase');
   await page.getByRole('link', { name: 'Quick restock' }).click();
   const finder = page.getByLabel('Find item');
   await finder.fill(barcode);
@@ -46,7 +49,7 @@ async function addProductWithStock(page: Page, name: string, mrp: string, qty: s
   await page.getByLabel('Quantity').fill(qty);
   await page.getByLabel('Cost').fill('400');
   await page.getByRole('button', { name: 'Add to stock' }).click();
-  await expect(page.getByRole('heading', { name: 'Purchases' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Purchase' })).toBeVisible();
   return barcode;
 }
 
@@ -64,7 +67,7 @@ test('owner sets up a shop, sells, takes a return and sees reports', async ({ pa
   await expect(page.locator('.to-pay .grand')).toHaveText('₹1,998.00');
 
   await page.getByLabel('Mobile', { exact: true }).fill('9123456789');
-  await page.getByLabel('Name', { exact: true }).fill('Priya');
+  await page.getByLabel('Customer name').fill('Priya');
   await page.getByRole('button', { name: 'Cash', exact: true }).click();
   await expect(page.getByText('Payment matches the bill.')).toBeVisible();
   await page.getByRole('button', { name: /Complete sale/ }).click();
@@ -103,7 +106,7 @@ test('double-clicking "Complete sale" makes only one bill, and the cart survives
   await page.getByRole('button', { name: /Complete sale/ }).dblclick();
   await expect(page.getByText(/Sale complete/)).toBeVisible();
 
-  await go(page, 'Bills & returns');
+  await go(page, 'Sales register');
   await expect(page.locator('tbody tr')).toHaveCount(1);
 });
 
@@ -154,7 +157,7 @@ test('phone: bottom tabs, card cart and pay bar @phone', async ({ page }) => {
 test('fabric by the metre, % discount and udhaar on khata, then collect it', async ({ page }) => {
   page.on('dialog', (d) => void d.accept());
   await signup(page);
-  await go(page, 'Items & stock');
+  await go(page, 'Items (add / edit)');
   await page.getByRole('link', { name: 'Add product' }).click();
   await page.getByLabel('Product name').fill('Cambric cotton');
   await page.getByLabel('HSN code').fill('5208');
@@ -165,7 +168,7 @@ test('fabric by the metre, % discount and udhaar on khata, then collect it', asy
   await page.getByRole('button', { name: 'Save product' }).click();
   await expect(page.getByRole('heading', { name: 'Cambric cotton' })).toBeVisible();
   const barcode = (await page.locator('td.mono').first().textContent())!.trim();
-  await go(page, 'Purchases');
+  await go(page, 'Purchase');
   await page.getByRole('link', { name: 'Quick restock' }).click();
   await page.getByLabel('Find item').fill(barcode);
   await page.getByLabel('Find item').press('Enter');
@@ -173,7 +176,7 @@ test('fabric by the metre, % discount and udhaar on khata, then collect it', asy
   await page.getByLabel('Cost').fill('95');
   await expect(page.getByText('Total cost: ₹5,700.00')).toBeVisible();
   await page.getByRole('button', { name: 'Add to stock' }).click();
-  await expect(page.getByRole('heading', { name: 'Purchases' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Purchase' })).toBeVisible();
 
   await go(page, 'Billing');
   const scan = page.getByPlaceholder(/Scan barcode/);
@@ -189,7 +192,7 @@ test('fabric by the metre, % discount and udhaar on khata, then collect it', asy
   await expect(page.locator('.to-pay .grand')).toHaveText('₹446.00');
 
   await page.getByLabel('Mobile', { exact: true }).fill('9123456700');
-  await page.getByLabel('Name', { exact: true }).fill('Ramesh');
+  await page.getByLabel('Customer name').fill('Ramesh');
   await page.getByRole('button', { name: 'Split', exact: true }).click();
   await page.getByLabel('Cash', { exact: true }).fill('200');
   await page.getByRole('button', { name: 'Rest on khata' }).click();
@@ -198,7 +201,7 @@ test('fabric by the metre, % discount and udhaar on khata, then collect it', asy
   await expect(page.getByText(/Sale complete/)).toBeVisible();
   await expect(page.getByText('Udhaar (on khata) ₹246.00')).toBeVisible();
 
-  await go(page, 'Khata (udhaar)');
+  await go(page, 'Khata');
   await expect(page.locator('.stat').filter({ hasText: 'Total to collect' })).toContainText('₹246');
   await page.getByRole('button', { name: 'Receive payment' }).click();
   await page.getByLabel('Amount received ₹').fill('246');
@@ -223,7 +226,7 @@ test('hold a bill, serve the next customer, resume it', async ({ page }) => {
 test('purchase bill from another-state supplier: IGST, 2% discount, matches ₹39,411, prices and labels', async ({ page }) => {
   page.on('dialog', (d) => void d.accept());
   await signup(page);
-  await go(page, 'Purchases');
+  await go(page, 'Purchase');
   await page.getByRole('link', { name: 'New purchase' }).click();
 
   await page.getByRole('button', { name: '+ New supplier' }).click();
@@ -276,7 +279,7 @@ test('purchase bill from another-state supplier: IGST, 2% discount, matches ₹3
   await expect(page.getByRole('heading', { name: 'Print barcode labels' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Print 71 labels' })).toBeVisible();
 
-  await go(page, 'Purchases');
+  await go(page, 'Purchase');
   await expect(page.getByRole('link', { name: 'P-1' })).toBeVisible();
   await expect(page.getByRole('cell', { name: '70 pc + 60.00 m' })).toBeVisible();
 });
@@ -300,7 +303,7 @@ test('no internet: the counter keeps billing, then the bill uploads by itself', 
   await scan.press('Enter');
   await expect(page.getByLabel('Quantity of Offline Kurta')).toHaveValue('1');
   await page.getByLabel('Mobile', { exact: true }).fill('9123400011');
-  await page.getByLabel('Name', { exact: true }).fill('Meena');
+  await page.getByLabel('Customer name').fill('Meena');
   await page.getByRole('button', { name: 'Cash', exact: true }).click();
   await page.getByRole('button', { name: /Complete sale/ }).click();
   await expect(page.getByText('Sale complete. ₹850.00 collected.')).toBeVisible();
@@ -310,7 +313,7 @@ test('no internet: the counter keeps billing, then the bill uploads by itself', 
 
   await context.setOffline(false);
   await expect(page.getByRole('link', { name: '1 bill to upload' })).toBeHidden({ timeout: 15_000 });
-  await go(page, 'Bills & returns');
+  await go(page, 'Sales register');
   const row = page.getByRole('row').filter({ hasText: 'offline' });
   await expect(row).toContainText('₹850.00');
   await row.getByRole('link').first().click();
@@ -322,7 +325,7 @@ test('no internet: the counter keeps billing, then the bill uploads by itself', 
 test('stock by size and colour on the item page, and the owner downloads a backup', async ({ page }) => {
   await signup(page);
   await addProductWithStock(page, 'Grid Kurta', '700', '4');
-  await go(page, 'Items & stock');
+  await go(page, 'Items (add / edit)');
   await page.getByRole('link', { name: 'Grid Kurta' }).first().click();
   const grid = page.getByRole('table', { name: 'Stock by size and colour' });
   await expect(grid).toBeVisible();

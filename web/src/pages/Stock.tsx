@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { get, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, useAction, useDebounced, useLoad, downloadCsv } from '../components/ui';
-import { dateTime, metresToCm, money, qtyNumber, qtyText, variantLabel } from '../format';
+import { bpToPct, dateTime, metresToCm, money, qtyNumber, qtyText, rate, variantLabel } from '../format';
 
 const KIND: Record<string, string> = {
   purchase: 'Purchase',
@@ -13,6 +14,155 @@ const KIND: Record<string, string> = {
   transfer_cancel: 'Transfer cancelled',
   adjustment: 'Stock-take',
 };
+
+type StockFilter = 'all' | 'low' | 'noprice';
+
+/** Low: 2 pieces or less, 5 metres or less, or nothing left (stock in centimetres for metres). */
+const isLow = (qty: number, unit: string) => qty <= (unit === 'm' ? 500 : 2);
+
+/** Margin on the selling price before GST (incl shops) over the purchase rate. */
+function marginPct(costPaise: number, pricePaise: number, gstRateBp: number, taxMode: 'incl' | 'excl'): string {
+  if (!(pricePaise > 0) || !(costPaise > 0)) return '–';
+  const net = taxMode === 'incl' ? (pricePaise * 10_000) / (10_000 + gstRateBp) : pricePaise;
+  return `${(((net - costPaise) / costPaise) * 100).toFixed(1)}%`;
+}
+
+/** Stock (spec 6.7): every item line with stock, cost, selling price, margin and stock value. */
+export function StockItemsPage() {
+  const { storeId, stores, me, canManage } = useSession();
+  const [params, setParams] = useSearchParams();
+  const filter = (['all', 'low', 'noprice'].includes(params.get('filter') ?? '') ? params.get('filter') : 'all') as StockFilter;
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const [counting, setCounting] = useState<any | null>(null);
+  const dq = useDebounced(q, 300);
+  const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
+  const { data, error, loading, reload } = useLoad(() => get(`/stock/items${qs({ storeId, q: dq, filter, page, pageSize: 50 })}`), [storeId, dq, filter, page]);
+  const storeName = stores.find((x) => x.id === storeId)?.name;
+  const setFilter = (f: StockFilter) => {
+    setParams(f === 'all' ? {} : { filter: f });
+    setPage(1);
+  };
+
+  return (
+    <div>
+      <PageHead title="Stock">
+        <Link className="btn btn-secondary" to="/labels">
+          Print labels
+        </Link>
+        {canManage ? (
+          <Link className="btn btn-primary" to="/purchases/new">
+            + New purchase
+          </Link>
+        ) : null}
+      </PageHead>
+      <div className="filters">
+        <input aria-label="Search stock" placeholder="Search name, size / colour, barcode or HSN" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <div className="seg" role="group" aria-label="Show">
+          {(
+            [
+              ['all', 'All'],
+              ['low', 'Low stock'],
+              ['noprice', 'Price not set'],
+            ] as const
+          ).map(([f, label]) => (
+            <button key={f} type="button" className={filter === f ? 'on' : ''} aria-pressed={filter === f} onClick={() => setFilter(f)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="muted small">{storeName}</span>
+      </div>
+      <Alert onRetry={reload}>{error}</Alert>
+      {loading && !data ? (
+        <Loading />
+      ) : data?.items.length === 0 ? (
+        <Empty>{filter === 'low' ? 'Nothing is running low.' : filter === 'noprice' ? 'Every item has a selling price.' : 'No items yet. Enter a supplier bill under Purchase.'}</Empty>
+      ) : data ? (
+        <>
+          <div className="table-wrap">
+            <table className="stock-table">
+              <thead>
+                <tr>
+                  <th>Barcode</th>
+                  <th>Item</th>
+                  <th>HSN</th>
+                  <th className="num">GST</th>
+                  <th className="num">In stock</th>
+                  <th className="num">Purchase rate</th>
+                  <th className="num">Selling rate</th>
+                  <th className="num">Max disc</th>
+                  <th className="num">Margin</th>
+                  <th className="num">Stock value</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((i: any) => (
+                  <tr key={i.variantId}>
+                    <td className="mono small">{i.barcode}</td>
+                    <td>
+                      <div>{i.productName}</div>
+                      <div className="muted small">{[variantLabel(i), i.unit === 'm' ? 'metre' : 'piece', i.supplierName].filter(Boolean).join(' · ')}</div>
+                    </td>
+                    <td className="small">{i.hsn || '–'}</td>
+                    <td className="num">{rate(i.gstRateBp)}</td>
+                    <td className="num">{i.qty <= 0 || isLow(i.qty, i.unit) ? <span className="chip chip-warn">{qtyText(i.qty, i.unit)}</span> : qtyText(i.qty, i.unit)}</td>
+                    <td className="num">
+                      {i.costPaise > 0 ? money(i.costPaise) : '–'}
+                      {i.unit === 'm' && i.costPaise > 0 ? '/m' : ''}
+                    </td>
+                    <td className="num">
+                      {i.pricePaise > 0 ? (
+                        <>
+                          {money(i.pricePaise)}
+                          {i.unit === 'm' ? '/m' : ''}
+                        </>
+                      ) : (
+                        <span className="chip chip-warn">not set</span>
+                      )}
+                    </td>
+                    <td className="num">{i.maxDiscountBp ? `${bpToPct(i.maxDiscountBp)}%` : '–'}</td>
+                    <td className="num">{marginPct(i.costPaise, i.pricePaise, i.gstRateBp, taxMode)}</td>
+                    <td className="num">{money(i.valuePaise)}</td>
+                    <td className="actions">
+                      <Link className="link" to={`/products/${i.productId}`}>
+                        Edit
+                      </Link>
+                      {canManage ? (
+                        <button className="link" onClick={() => setCounting(i)}>
+                          Adjust
+                        </button>
+                      ) : null}
+                      <Link className="link" to={`/labels?product=${i.productId}`}>
+                        Labels
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th colSpan={4}>Total ({data.total} items)</th>
+                  <th className="num">{[data.totals.pcs ? `${data.totals.pcs} pc` : '', data.totals.cm ? qtyText(data.totals.cm, 'm') : ''].filter(Boolean).join(' + ') || '0'}</th>
+                  <th colSpan={4} className="num muted small">
+                    Selling (MRP) value {money(data.totals.priceValuePaise)}
+                  </th>
+                  <th className="num">{money(data.totals.valuePaise)}</th>
+                  <th />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <Pager page={page} pageSize={50} total={data.total} onPage={setPage} />
+        </>
+      ) : null}
+      {counting ? (
+        <CountModal item={counting} storeId={storeId} onClose={() => setCounting(null)} onDone={() => { setCounting(null); void reload(); }} />
+      ) : null}
+    </div>
+  );
+}
 
 export function StockPage() {
   const { storeId, stores } = useSession();
@@ -43,7 +193,7 @@ export function StockPage() {
 
   return (
     <div>
-      <PageHead title={`Stock · ${storeName ?? ''}`}>
+      <PageHead title={`Stock count · ${storeName ?? ''}`}>
         <Button variant="secondary" busy={exporting.busy} onClick={exportCsv}>
           Download CSV
         </Button>

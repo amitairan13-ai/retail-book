@@ -4,7 +4,7 @@ import { withTx, type Queryable, type Tx } from '../db.js';
 import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
 import { AppError, badRequest, conflict, notFound } from '../errors.js';
 import { GST_RATES_BP, computeBill, roundToRupee, splitInclusive, stateOfGstin, type TaxMode, type Unit } from '../gst.js';
-import { financialYear, istRange } from '../dates.js';
+import { financialYear, istDate, istDayStart, istRange } from '../dates.js';
 import { changeStock, orgAllowsNegative } from '../stock.js';
 import { day, gstin, mobile, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
 import { changeKhata } from './khata.js';
@@ -46,6 +46,10 @@ const createBillSchema = z.object({
     .min(1, 'Add at least one item')
     .max(300, 'A bill can have at most 300 lines'),
   billDiscountPaise: z.literal(0, { message: 'Give the discount as a % on each item.' }).default(0),
+  // Bill no. typed at the counter (the number part, e.g. 42 for MG/2627/42). Must not be used yet.
+  billNo: z.number().int().min(1, 'Bill no. must be 1 or more').max(9_999_999, 'Bill no. is too large').nullable().optional(),
+  // Bill date picked at the counter: today or an earlier day, never a future day.
+  billDate: day.nullable().optional(),
   payments: z
     .array(
       z.object({
@@ -63,6 +67,20 @@ const returnSchema = z.object({
   refundMethod: z.enum(['cash', 'upi', 'card', 'store_credit', 'khata']),
   reason: z.string().trim().max(200).default(''),
 });
+
+/** The instant a bill dated an earlier IST day is filed at: that day, same time of day as now. */
+export function billDateInstant(day: string, now: Date): Date {
+  let start: Date;
+  try {
+    start = istDayStart(day);
+  } catch {
+    throw badRequest('Pick a valid bill date.');
+  }
+  const today = istDayStart(istDate(now));
+  if (start.getTime() > today.getTime()) throw badRequest('Bill date cannot be in the future.');
+  if (today.getTime() - start.getTime() > 366 * 24 * 3600 * 1000) throw badRequest('Bill date can be at most one year back.');
+  return new Date(start.getTime() + (now.getTime() - today.getTime()));
+}
 
 async function nextDocNumber(tx: Tx, storeId: string, docType: 'invoice' | 'credit_note', fy: string): Promise<number> {
   // Row lock on the counter makes numbers gapless and unique even with many tills billing at once.
@@ -156,7 +174,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
 
         const variantIds = [...new Set(body.lines.map((l) => l.variantId))];
         const vres = await tx.query(
-          `SELECT v.id, v.size, v.colour, v.price_paise, v.active AS v_active, p.name, p.hsn, p.gst_rate_bp, p.unit, p.active AS p_active
+          `SELECT v.id, v.size, v.colour, v.price_paise, v.cost_paise, v.active AS v_active, p.name, p.hsn, p.gst_rate_bp, p.unit, p.active AS p_active
              FROM variants v JOIN products p ON p.id = v.product_id
             WHERE v.org_id = $1 AND v.id = ANY($2)`,
           [user.orgId, variantIds],
@@ -235,10 +253,26 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
 
         // An offline bill is dated when it was sold (never in the future), and numbered when it arrives.
         const syncedAt = new Date();
-        const soldAt = offline ? new Date(offline.soldAt) : syncedAt;
+        let soldAt = offline ? new Date(offline.soldAt) : syncedAt;
+        // A bill dated an earlier day (entered next morning, say) is filed under that day.
+        if (body.billDate && body.billDate !== istDate(soldAt)) soldAt = billDateInstant(body.billDate, syncedAt);
         const now = soldAt.getTime() > syncedAt.getTime() ? syncedAt : soldAt;
         const fy = financialYear(now);
-        const seq = await nextDocNumber(tx, storeId, 'invoice', fy);
+        let seq: number;
+        if (body.billNo && !offline) {
+          // Typed bill no.: refuse one already used, and move the counter past it so the next
+          // automatic number never collides with it.
+          const taken = await tx.query('SELECT 1 FROM bills WHERE store_id = $1 AND invoice_no = $2', [storeId, `${store.code}/${fy}/${body.billNo}`]);
+          if (taken.rowCount) throw conflict(`Bill no. ${body.billNo} is already used. Pick another number.`);
+          await tx.query(
+            `INSERT INTO doc_counters(store_id, doc_type, fy, last_no) VALUES ($1, 'invoice', $2, $3)
+             ON CONFLICT (store_id, doc_type, fy) DO UPDATE SET last_no = GREATEST(doc_counters.last_no, $3)`,
+            [storeId, fy, body.billNo],
+          );
+          seq = body.billNo;
+        } else {
+          seq = await nextDocNumber(tx, storeId, 'invoice', fy);
+        }
         const invoiceNo = `${store.code}/${fy}/${seq}`;
 
         const b = await tx.query<{ id: string }>(
@@ -261,11 +295,11 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           const label = [v.size, v.colour].filter(Boolean).join(' / ');
           await tx.query(
             `INSERT INTO bill_lines(bill_id, line_no, variant_id, product_name, variant_label, hsn, qty, unit_price_paise, gross_paise,
-                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, unit, discount_bp, tax_mode)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, unit, discount_bp, tax_mode, cost_paise)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
             [
               id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, offline ? l.ratePaise! : v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst,
-              v.unit, l.discountBp, taxMode,
+              v.unit, l.discountBp, taxMode, v.cost_paise ?? 0,
             ],
           );
         }
@@ -311,9 +345,49 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         const again = await app.db.query('SELECT id FROM bills WHERE org_id = $1 AND idempotency_key = $2', [user.orgId, body.idempotencyKey]);
         if (again.rows[0]) return reply.status(200).send({ bill: await getBill(app.db, user, again.rows[0].id), duplicate: true });
       }
+      // Two tills typed the same bill no. at the same moment.
+      if ((err as { code?: string; constraint?: string }).code === '23505' && String((err as { constraint?: string }).constraint).includes('invoice_no')) {
+        throw conflict(body.billNo ? `Bill no. ${body.billNo} was just used on another counter. Pick another number.` : 'Two bills got the same number. Please save again.');
+      }
       throw err;
     }
     return reply.status(201).send({ bill: await getBill(app.db, user, billId) });
+  });
+
+  // The number the next bill will get (shown, and editable, on the billing screen).
+  app.get('/bills/next-no', async (req) => {
+    const user = requireUser(req);
+    const q = parse(z.object({ storeId: uuid.optional() }), req.query);
+    const storeId = await resolveStore(app.db, user, q.storeId);
+    const fy = financialYear(new Date());
+    const { rows } = await app.db.query<{ code: string; last_no: number | null }>(
+      `SELECT s.code, (SELECT last_no FROM doc_counters d WHERE d.store_id = s.id AND d.doc_type = 'invoice' AND d.fy = $2) AS last_no
+         FROM stores s WHERE s.id = $1`,
+      [storeId, fy],
+    );
+    const r = rows[0]!;
+    return { prefix: `${r.code}/${fy}/`, next: (r.last_no ?? 0) + 1 };
+  });
+
+  // Owner sets where bill numbers continue from (e.g. carrying on from an old billing book).
+  app.patch('/bills/next-no', async (req) => {
+    const user = requireRole(req, 'owner');
+    const body = parse(z.object({ storeId: uuid.optional(), next: z.number().int().min(1, 'Next bill no. must be 1 or more').max(9_999_999) }), req.body);
+    const storeId = await resolveStore(app.db, user, body.storeId);
+    const fy = financialYear(new Date());
+    const used = await app.db.query<{ n: number | null }>(
+      `SELECT max(NULLIF(split_part(invoice_no, '/', 3), '')::bigint)::int AS n FROM bills WHERE store_id = $1 AND invoice_no LIKE '%/' || $2 || '/%'
+          AND split_part(invoice_no, '/', 3) ~ '^[0-9]+$'`,
+      [storeId, fy],
+    );
+    const highest = used.rows[0]?.n ?? 0;
+    if (body.next <= highest) throw badRequest(`Bill no. ${highest} is already used this year. The next number must be ${highest + 1} or more.`);
+    await app.db.query(
+      `INSERT INTO doc_counters(store_id, doc_type, fy, last_no) VALUES ($1, 'invoice', $2, $3)
+       ON CONFLICT (store_id, doc_type, fy) DO UPDATE SET last_no = $3`,
+      [storeId, fy, body.next - 1],
+    );
+    return { next: body.next };
   });
 
   app.get('/bills', async (req) => {
@@ -329,19 +403,43 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
       }
     }
     const search = q.q.toUpperCase();
-    const { rows } = await app.db.query(
-      `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", s.code AS "storeCode", b.total_paise AS "totalPaise", b.sold_offline AS "soldOffline",
-              b.created_at AS "createdAt", c.mobile AS "customerMobile", c.name AS "customerName", u.name AS "cashierName",
-              EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.bill_id = b.id) AS "hasReturns",
-              count(*) OVER() AS total
-         FROM bills b JOIN stores s ON s.id = b.store_id LEFT JOIN customers c ON c.id = b.customer_id JOIN users u ON u.id = b.cashier_id
-        WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2)
+    const nameLike = `%${q.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+    // Sales register: one row per bill with qty, net, GST and how it was paid; totals for the whole filter.
+    const where = `b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2)
           AND ($3::timestamptz IS NULL OR b.created_at >= $3) AND ($4::timestamptz IS NULL OR b.created_at < $4)
-          AND ($5 = '' OR b.invoice_no LIKE '%' || $5 || '%' OR c.mobile LIKE '%' || $5 || '%')
-        ORDER BY b.created_at DESC LIMIT $6 OFFSET $7`,
-      [user.orgId, storeId, range?.start ?? null, range?.end ?? null, search, q.pageSize, (q.page - 1) * q.pageSize],
-    );
-    return { total: rows[0]?.total ?? 0, bills: rows.map(({ total: _t, ...r }) => r) };
+          AND ($5 = '' OR b.invoice_no LIKE '%' || $5 || '%' OR c.mobile LIKE '%' || $5 || '%' OR c.name ILIKE $6)`;
+    const args = [user.orgId, storeId, range?.start ?? null, range?.end ?? null, search, nameLike];
+    const [list, sums] = await Promise.all([
+      app.db.query(
+        `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", s.code AS "storeCode", b.total_paise AS "totalPaise", b.sold_offline AS "soldOffline",
+                b.created_at AS "createdAt", c.mobile AS "customerMobile", c.name AS "customerName", u.name AS "cashierName",
+                b.taxable_paise AS "taxablePaise", (b.cgst_paise + b.sgst_paise + b.igst_paise) AS "gstPaise",
+                (b.taxable_paise + b.cgst_paise + b.sgst_paise + b.igst_paise) AS "netPaise",
+                COALESCE((SELECT sum(qty) FROM bill_lines bl WHERE bl.bill_id = b.id AND bl.unit = 'pc'), 0)::int AS "qtyPcs",
+                COALESCE((SELECT sum(qty) FROM bill_lines bl WHERE bl.bill_id = b.id AND bl.unit = 'm'), 0)::int AS "qtyCm",
+                COALESCE((SELECT array_agg(DISTINCT bp.method ORDER BY bp.method) FROM bill_payments bp WHERE bp.bill_id = b.id), '{}') AS "payModes",
+                EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.bill_id = b.id) AS "hasReturns",
+                count(*) OVER() AS total
+           FROM bills b JOIN stores s ON s.id = b.store_id LEFT JOIN customers c ON c.id = b.customer_id JOIN users u ON u.id = b.cashier_id
+          WHERE ${where}
+          ORDER BY b.created_at DESC LIMIT $7 OFFSET $8`,
+        [...args, q.pageSize, (q.page - 1) * q.pageSize],
+      ),
+      app.db.query(
+        `SELECT COALESCE(sum(b.total_paise), 0) AS "totalPaise", COALESCE(sum(b.cgst_paise + b.sgst_paise + b.igst_paise), 0) AS "gstPaise",
+                COALESCE(sum(b.taxable_paise + b.cgst_paise + b.sgst_paise + b.igst_paise), 0) AS "netPaise",
+                COALESCE((SELECT sum(bl.qty) FROM bill_lines bl JOIN bills b ON b.id = bl.bill_id LEFT JOIN customers c ON c.id = b.customer_id WHERE ${where} AND bl.unit = 'pc'), 0)::int AS "qtyPcs",
+                COALESCE((SELECT sum(bl.qty) FROM bill_lines bl JOIN bills b ON b.id = bl.bill_id LEFT JOIN customers c ON c.id = b.customer_id WHERE ${where} AND bl.unit = 'm'), 0)::int AS "qtyCm"
+           FROM bills b LEFT JOIN customers c ON c.id = b.customer_id WHERE ${where}`,
+        args,
+      ),
+    ]);
+    const s = sums.rows[0]!;
+    return {
+      total: list.rows[0]?.total ?? 0,
+      totals: { totalPaise: Number(s.totalPaise), gstPaise: Number(s.gstPaise), netPaise: Number(s.netPaise), qtyPcs: s.qtyPcs, qtyCm: s.qtyCm },
+      bills: list.rows.map(({ total: _t, ...r }) => r),
+    };
   });
 
   app.get('/bills/:id', async (req) => {

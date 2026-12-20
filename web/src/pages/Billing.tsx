@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ApiError, get, newKey, post, qs } from '../api';
 import { useSession, useStore } from '../session';
 import { Alert, Button, Modal, errorText, useAction, useDebounced } from '../components/ui';
-import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNumber, qtyText, rate, toPaise, variantLabel, type Unit } from '../format';
+import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNumber, qtyText, rate, todayIst, toPaise, variantLabel, type Unit } from '../format';
 import { computeBill, pctToBp, type BillTotals } from '../../../server/src/gst';
 import { Icon } from '../components/Icon';
 import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
@@ -15,6 +15,7 @@ interface CartItem {
   size: string;
   colour: string;
   sku: string;
+  barcode?: string;
   pricePaise: number;
   stock: number;
   hsn: string;
@@ -37,11 +38,15 @@ interface Cart {
   buyerGstin: string;
   buyerName: string;
   heldAt?: string;
+  /** Bill no. typed at the counter ('' = the next number). */
+  billNo: string;
+  /** Bill date picked at the counter ('' = today). */
+  billDate: string;
   pay: { cash: string; upi: string; card: string; credit: string; creditNo: string; upiRef: string; cardRef: string; udhaar: string };
 }
 
 const emptyPay = { cash: '', upi: '', card: '', credit: '', creditNo: '', upiRef: '', cardRef: '', udhaar: '' };
-const emptyCart = (): Cart => ({ key: newKey(), items: [], billDiscount: '', mobile: '', customerName: '', b2b: false, buyerGstin: '', buyerName: '', pay: { ...emptyPay } });
+const emptyCart = (): Cart => ({ key: newKey(), items: [], billDiscount: '', mobile: '', customerName: '', b2b: false, buyerGstin: '', buyerName: '', billNo: '', billDate: '', pay: { ...emptyPay } });
 const GSTIN_RE = /^\d{2}[A-Z0-9]{13}$/;
 const MAX_HELD = 10;
 
@@ -51,7 +56,15 @@ function normaliseCart(raw: any): Cart {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return base;
   // Carts saved by the older app (rupee discounts, no unit) are dropped rather than billed wrongly.
   const items = raw.items.filter((i: any) => i && typeof i.qty === 'number' && (i.unit === 'pc' || i.unit === 'm') && typeof i.gstRateBp === 'number');
-  return { ...base, ...raw, items, billDiscount: '', pay: { ...emptyPay, ...(raw.pay ?? {}) } };
+  return {
+    ...base,
+    ...raw,
+    items,
+    billDiscount: '',
+    billNo: typeof raw.billNo === 'string' ? raw.billNo : '',
+    billDate: typeof raw.billDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.billDate) ? raw.billDate : '',
+    pay: { ...emptyPay, ...(raw.pay ?? {}) },
+  };
 }
 
 /** Bills put on hold stay on this device (per store) until resumed, even after a reload. */
@@ -128,6 +141,8 @@ export function BillingPage() {
   const [cashGiven, setCashGiven] = useState('');
   const [showHeld, setShowHeld] = useState(false);
   const [split, setSplit] = useState(false);
+  const [nextNo, setNextNo] = useState<{ prefix: string; next: number } | null>(null);
+  const [hi, setHi] = useState(0);
   const printAfterRef = useRef(false);
   const [camera, setCamera] = useState(false);
   const mobileRef = useRef<HTMLInputElement>(null);
@@ -146,6 +161,16 @@ export function BillingPage() {
     const t = setInterval(() => void refreshCatalog(storeId), 10 * 60_000);
     return () => clearInterval(t);
   }, [storeId]);
+
+  // The next bill number, shown (and editable) at the top. Refreshed after every sale.
+  const loadNextNo = () => {
+    if (!storeId) return;
+    get(`/bills/next-no${qs({ storeId })}`)
+      .then((r) => setNextNo(r))
+      .catch(() => setNextNo(null)); // offline: the bill gets its number when it uploads
+  };
+  useEffect(loadNextNo, [storeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setHi(0), [results]);
 
   // F2 jumps to the scan box from anywhere.
   useEffect(() => {
@@ -238,6 +263,7 @@ export function BillingPage() {
         size: v.size,
         colour: v.colour,
         sku: v.sku,
+        barcode: v.barcode ?? '',
         hsn: v.hsn ?? '',
         pricePaise: v.pricePaise,
         stock: Number(v.stock),
@@ -277,7 +303,7 @@ export function BillingPage() {
     if (!/^\d+$/.test(code) && results.length > 0 && !chip) {
       setScan('');
       setResults([]);
-      addVariant(results[0]);
+      addVariant(results[Math.min(hi, results.length - 1)]);
       scanRef.current?.focus();
       return;
     }
@@ -330,6 +356,12 @@ export function BillingPage() {
   }, [cart.items, store?.gstin, interState, taxMode]);
 
   const totals = calc.totals;
+  // GST added at the bottom (excl mode), one line per rate.
+  const gstLines = useMemo(() => {
+    const m = new Map<number, number>();
+    totals?.lines.forEach((l) => m.set(l.rateBp, (m.get(l.rateBp) ?? 0) + l.cgst + l.sgst + l.igst));
+    return [...m.entries()].filter(([, g]) => g > 0).sort((a, b) => a[0] - b[0]).map(([rateBp, gst]) => ({ rateBp, gst }));
+  }, [totals]);
   const paid = ['cash', 'upi', 'card', 'credit', 'udhaar'].map((k) => toPaise(cart.pay[k as 'cash'])) as (number | null)[];
   const validMobile = /^[6-9]\d{9}$/.test(cart.mobile);
   const udhaarPaise = toPaise(cart.pay.udhaar) ?? 0;
@@ -345,6 +377,12 @@ export function BillingPage() {
   const payMode = (['cash', 'upi', 'card'] as const).find((m) => due > 0 && toPaise(cart.pay[m]) === due && paidSum === due) ?? null;
   const payAll = (method: 'cash' | 'upi' | 'card') => setCart((c) => ({ ...c, pay: { ...emptyPay, upiRef: c.pay.upiRef, cardRef: c.pay.cardRef, [method]: paiseToInput(due) } }));
 
+  const today = todayIst();
+  const billNoText = cart.billNo.trim();
+  const typedNo = billNoText === '' ? null : /^\d{1,7}$/.test(billNoText) && Number(billNoText) >= 1 ? Number(billNoText) : NaN;
+  const billNoError = typedNo !== null && Number.isNaN(typedNo) ? 'Bill no. must be a number like 42.' : null;
+  const typedBillNo = typedNo !== null && !Number.isNaN(typedNo) && typedNo !== nextNo?.next ? typedNo : null;
+
   const completeSale = () =>
     sale.run(async () => {
       if (!totals) throw new Error(calc.error ?? 'Add items first.');
@@ -357,6 +395,8 @@ export function BillingPage() {
       if (udhaarPaise > 0 && !cart.customerName.trim()) throw new Error('Enter the customer name for the khata.');
       if (cart.b2b && !GSTIN_RE.test(buyerGstin)) throw new Error('Enter the buyer GSTIN (15 characters), or switch to B2C.');
       if (cart.b2b && !cart.buyerName.trim()) throw new Error('Enter the buyer business name for the B2B invoice.');
+      if (billNoError) throw new Error(billNoError);
+      if (cart.billDate && cart.billDate > today) throw new Error('Bill date cannot be in the future.');
 
       const payments = [
         { method: 'cash', amountPaise: toPaise(cart.pay.cash) ?? 0, reference: '' },
@@ -374,9 +414,13 @@ export function BillingPage() {
         buyer: cart.b2b ? { gstin: buyerGstin, name: cart.buyerName.trim() } : null,
         lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountBp: pctToBp(i.discount) ?? 0 })),
         payments,
+        // Only a number the cashier changed is sent; otherwise the server gives the next one.
+        billNo: typedBillNo,
+        billDate: cart.billDate && cart.billDate !== today ? cart.billDate : null,
       };
       const finish = (path: string) => {
         setCart(emptyCart());
+        loadNextNo();
         setCashGiven('');
         setSplit(false);
         const print = printAfterRef.current;
@@ -471,6 +515,50 @@ export function BillingPage() {
   return (
     <div className="billing">
       <section className="billing-main">
+        <div className="bill-head card">
+          <div className="field">
+            <label htmlFor="cust-name">Customer name</label>
+            <input id="cust-name" value={cart.customerName} maxLength={120} onChange={(e) => setCart({ ...cart, customerName: e.target.value })} placeholder={customer === 'new' ? 'New customer' : 'Walk-in'} />
+          </div>
+          <div className="field">
+            <label htmlFor="cust-mobile">Mobile</label>
+            <input id="cust-mobile" aria-label="Mobile" ref={mobileRef} inputMode="numeric" maxLength={10} placeholder="10 digits" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} aria-invalid={cart.mobile !== '' && !validMobile ? true : undefined} />
+          </div>
+          <div className="field">
+            <label htmlFor="bill-no">Bill no.</label>
+            <div className="bill-no">
+              {nextNo ? <span className="muted small">{nextNo.prefix}</span> : null}
+              <input
+                id="bill-no"
+                inputMode="numeric"
+                maxLength={7}
+                value={cart.billNo}
+                placeholder={nextNo ? String(nextNo.next) : 'auto'}
+                aria-invalid={billNoError ? true : undefined}
+                onChange={(e) => setCart({ ...cart, billNo: e.target.value.replace(/\D/g, '') })}
+              />
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="bill-date">Bill date</label>
+            <input id="bill-date" type="date" max={today} value={cart.billDate || today} onChange={(e) => setCart({ ...cart, billDate: e.target.value && e.target.value <= today ? e.target.value : '' })} />
+          </div>
+          <div className="bill-head-note">
+            {cart.mobile && !validMobile ? (
+              <span className="field-error">Mobile must be 10 digits.</span>
+            ) : customer === 'new' ? (
+              <span className="muted small">New customer, saved with this bill.</span>
+            ) : customer && typeof customer === 'object' ? (
+              customer.khataBalancePaise > 0 ? (
+                <span className="warn-text">Already owes {money(customer.khataBalancePaise)} in khata</span>
+              ) : (
+                <span className="muted small">Returning customer.</span>
+              )
+            ) : null}
+            {cart.billDate && cart.billDate !== today ? <span className="chip chip-warn">Dated {cart.billDate.split('-').reverse().join('/')}</span> : null}
+            {billNoError ? <span className="field-error">{billNoError}</span> : null}
+          </div>
+        </div>
         <form onSubmit={onScan} className="scan-row">
           <div className="scan-box">
             <svg aria-hidden="true" width="24" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -488,7 +576,23 @@ export function BillingPage() {
               onChange={(e) => setScan(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') setResults([]);
+                // Arrow keys move through the matches; Enter adds the highlighted one.
+                else if (e.key === 'ArrowDown' && results.length) {
+                  e.preventDefault();
+                  setHi((h) => Math.min(results.length - 1, h + 1));
+                } else if (e.key === 'ArrowUp' && results.length) {
+                  e.preventDefault();
+                  setHi((h) => Math.max(0, h - 1));
+                } else if (e.key === 'Enter' && results.length && chip) {
+                  e.preventDefault();
+                  const v = results[Math.min(hi, results.length - 1)];
+                  setScan('');
+                  setResults([]);
+                  setChip(null);
+                  addVariant(v);
+                }
               }}
+              aria-activedescendant={results.length ? `res-${hi}` : undefined}
               autoComplete="off"
             />
             <kbd className="hide-sm">F2</kbd>
@@ -500,10 +604,11 @@ export function BillingPage() {
           </div>
           {results.length > 0 ? (
             <ul className="search-results" role="listbox" aria-label="Matching items">
-              {results.map((v) => (
-                <li key={v.id}>
+              {results.map((v, k) => (
+                <li key={v.id} id={`res-${k}`} role="option" aria-selected={k === hi} className={k === hi ? 'hi' : ''} onMouseEnter={() => setHi(k)}>
                   <button
                     type="button"
+                    tabIndex={-1}
                     onClick={() => {
                       addVariant(v);
                       setScan('');
@@ -512,7 +617,7 @@ export function BillingPage() {
                     }}
                   >
                     <span>
-                      <strong>{v.productName}</strong> {variantLabel(v)} <span className="muted">{v.sku}</span>
+                      <strong>{v.productName}</strong> {variantLabel(v)} <span className="muted small">{[v.barcode, v.hsn ? `HSN ${v.hsn}` : ''].filter(Boolean).join(' · ')}</span>
                     </span>
                     <span>
                       {money(v.pricePaise)}
@@ -558,13 +663,14 @@ export function BillingPage() {
             <table className="cart cart-cards">
               <thead>
                 <tr>
+                  <th className="hide-sm c-sno">#</th>
                   <th>Item</th>
                   <th className="hide-sm">HSN</th>
                   <th className="num">Qty</th>
                   <th className="num">Rate{taxMode === 'incl' ? ' (incl.)' : ''}</th>
-                  <th className="hide-sm">GST</th>
+                  <th className="num hide-sm">Amount</th>
                   <th className="num">Disc %</th>
-                  <th className="num">Amount</th>
+                  <th className="num">Net amount</th>
                   <th />
                 </tr>
               </thead>
@@ -573,10 +679,11 @@ export function BillingPage() {
                   const line = totals?.lines[k];
                   return (
                     <tr key={i.variantId}>
+                      <td className="hide-sm c-sno muted">{k + 1}</td>
                       <td className="cell-item">
                         <div className="item-name">{i.productName}</div>
                         <div className="muted small">
-                          {[variantLabel(i), i.sku].filter(Boolean).join(' · ')}
+                          {[variantLabel(i), i.barcode || i.sku, `GST ${rate(i.gstRateBp)}`].filter(Boolean).join(' · ')}
                           {i.qty > i.stock ? <span className="warn-text"> · only {qtyText(Math.max(0, i.stock), i.unit)} in stock</span> : null}
                         </div>
                       </td>
@@ -608,12 +715,7 @@ export function BillingPage() {
                         {money(i.pricePaise)}
                         {i.unit === 'm' ? ' /m' : ''}
                       </td>
-                      <td className="hide-sm" data-label="GST">
-                        <span className={`chip ${i.gstRateBp > 500 ? 'chip-warn' : ''}`}>
-                          {rate(i.gstRateBp)}
-                          {i.unit === 'm' ? ' · fabric' : ''}
-                        </span>
-                      </td>
+                      <td className="num hide-sm" data-label="Amount">{line ? money(line.gross) : '–'}</td>
                       <td className="num" data-label="Disc %">
                         <input
                           className="money-input pct-input"
@@ -632,7 +734,7 @@ export function BillingPage() {
                         />
                         <div className="muted small">max {bpToPct(i.maxDiscountBp)}%</div>
                       </td>
-                      <td className="num cell-amount" data-label="Amount">{line ? money(line.amount) : '–'}</td>
+                      <td className="num cell-amount" data-label="Net amount">{line ? money(line.amount) : '–'}</td>
                       <td className="cell-remove">
                         <button type="button" className="icon-btn" aria-label={`Remove ${i.productName}`} onClick={() => removeItem(i.variantId)}>
                           ×
@@ -642,6 +744,20 @@ export function BillingPage() {
                   );
                 })}
               </tbody>
+              {totals ? (
+                <tfoot className="hide-sm">
+                  <tr>
+                    <th />
+                    <th colSpan={2}>Total</th>
+                    <th className="num">{itemsText(cart.items)}</th>
+                    <th />
+                    <th className="num">{money(totals.gross)}</th>
+                    <th className="num">{totals.discount ? `−${money(totals.discount)}` : ''}</th>
+                    <th className="num">{money(totals.gross - totals.discount)}</th>
+                    <th />
+                  </tr>
+                </tfoot>
+              ) : null}
             </table>
           </div>
         )}
@@ -650,7 +766,7 @@ export function BillingPage() {
       <aside className="billing-side">
         <div className="card side-card">
           <div className="side-head">
-            <h2>Customer</h2>
+            <h2>Bill type</h2>
             <div className="seg" role="group" aria-label="Bill type">
               <button type="button" className={!cart.b2b ? 'on' : ''} aria-pressed={!cart.b2b} onClick={() => setCart({ ...cart, b2b: false })}>
                 B2C
@@ -660,24 +776,6 @@ export function BillingPage() {
               </button>
             </div>
           </div>
-          <div className="field">
-            <label htmlFor="cust-mobile">Mobile number (for WhatsApp bill &amp; khata)</label>
-            <input id="cust-mobile" aria-label="Mobile" ref={mobileRef} inputMode="numeric" maxLength={10} placeholder="10-digit mobile" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} />
-          </div>
-          {cart.mobile || cart.customerName ? (
-            <div className="field">
-              <label htmlFor="cust-name">Name</label>
-              <input id="cust-name" value={cart.customerName} onChange={(e) => setCart({ ...cart, customerName: e.target.value })} placeholder={customer === 'new' ? 'New customer' : ''} />
-            </div>
-          ) : null}
-          {customer === 'new' ? (
-            <div className="field-hint">New customer. Saved with this bill.</div>
-          ) : customer ? (
-            <div className="field-hint">
-              Returning customer.
-              {customer.khataBalancePaise > 0 ? <span className="warn-text"> Owes {money(customer.khataBalancePaise)} on khata.</span> : null}
-            </div>
-          ) : null}
           {cart.b2b ? (
             <div className="b2b-box">
               <div className="row2">
@@ -721,22 +819,22 @@ export function BillingPage() {
             </dd>
             {totals ? (
               <>
-                <dt>Total</dt>
+                <dt>Total amount</dt>
                 <dd>{money(totals.gross)}</dd>
-              </>
-            ) : null}
-            {totals && totals.discount > 0 ? (
-              <>
-                <dt>Discount</dt>
-                <dd>−{money(totals.discount)}</dd>
-              </>
-            ) : null}
-            {totals && taxMode === 'excl' ? (
-              <>
+                <dt>Less discount</dt>
+                <dd>{totals.discount ? `−${money(totals.discount)}` : money(0)}</dd>
                 <dt>Net amount</dt>
-                <dd>{money(totals.amount)}</dd>
-                <dt>GST added</dt>
-                <dd>+{money(totals.gst)}</dd>
+                <dd>{money(totals.gross - totals.discount)}</dd>
+                {taxMode === 'excl' ? (
+                  gstLines.map((g) => (
+                    <GstAddedRow key={g.rateBp} label={`GST ${rate(g.rateBp)} added`} value={`+${money(g.gst)}`} />
+                  ))
+                ) : (
+                  <>
+                    <dt className="muted">GST</dt>
+                    <dd className="muted small">included in price</dd>
+                  </>
+                )}
               </>
             ) : null}
             <dt>Round off</dt>
@@ -948,6 +1046,15 @@ export function BillingPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function GstAddedRow({ label, value }: { label: string; value: string }) {
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </>
   );
 }
 
