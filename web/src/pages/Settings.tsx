@@ -1,0 +1,257 @@
+import { useState } from 'react';
+import { get, patch, post } from '../api';
+import { useSession, type Store } from '../session';
+import { Alert, Button, Field, Loading, Modal, PageHead, Select, useAction, useLoad } from '../components/ui';
+import { roleName } from '../format';
+
+export function SettingsPage() {
+  const { isOwner } = useSession();
+  return (
+    <div>
+      <PageHead title="Settings" />
+      {isOwner ? (
+        <>
+          <StoresCard />
+          <UsersCard />
+          <BusinessCard />
+        </>
+      ) : null}
+      <PasswordCard />
+    </div>
+  );
+}
+
+function StoresCard() {
+  const { stores, refresh } = useSession();
+  const [editing, setEditing] = useState<Store | 'new' | null>(null);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>Stores</h2>
+        <Button variant="secondary" onClick={() => setEditing('new')}>
+          Add store
+        </Button>
+      </div>
+      <table>
+        <tbody>
+          {stores.map((s) => (
+            <tr key={s.id} className={s.active ? '' : 'inactive'}>
+              <td>
+                <strong>{s.code}</strong> · {s.name}
+                <div className="muted small">{[s.address, s.phone, s.gstin ? `GSTIN ${s.gstin}` : 'Not GST registered'].filter(Boolean).join(' · ')}</div>
+              </td>
+              <td>{s.active ? 'Open' : 'Closed'}</td>
+              <td>
+                <button className="link" onClick={() => setEditing(s)}>
+                  Edit
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {editing ? (
+        <StoreModal
+          store={editing === 'new' ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void refresh();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function StoreModal({ store, onClose, onSaved }: { store: Store | null; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState({ code: store?.code ?? '', name: store?.name ?? '', address: store?.address ?? '', phone: store?.phone ?? '', gstin: store?.gstin ?? '', active: store?.active ?? true });
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title={store ? `Edit ${store.name}` : 'Add store'} onClose={onClose}>
+      {!store ? <Field label="Store code" maxLength={4} value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} hint="2 to 4 letters or digits. Starts every bill number and cannot change later." /> : null}
+      <Field label="Store name" value={f.name} maxLength={120} onChange={(e) => setF({ ...f, name: e.target.value })} />
+      <Field label="Address (printed on bills)" value={f.address} maxLength={300} onChange={(e) => setF({ ...f, address: e.target.value })} />
+      <Field label="Phone (printed on bills)" value={f.phone} maxLength={20} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+      <Field label="GSTIN" value={f.gstin} maxLength={15} onChange={(e) => setF({ ...f, gstin: e.target.value.toUpperCase() })} hint="Blank means bills of supply with no GST." />
+      {store ? (
+        <label className="check">
+          <input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Store is open
+        </label>
+      ) : null}
+      <Alert>{error}</Alert>
+      <div className="modal-actions">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          busy={busy}
+          onClick={() =>
+            void run(async () => {
+              if (store) await patch(`/stores/${store.id}`, { name: f.name, address: f.address, phone: f.phone, gstin: f.gstin, active: f.active });
+              else await post('/stores', { code: f.code, name: f.name, address: f.address, phone: f.phone, gstin: f.gstin });
+              onSaved();
+            })
+          }
+        >
+          Save
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+function UsersCard() {
+  const { stores, me } = useSession();
+  const { data, error, loading, reload } = useLoad(() => get('/users'), []);
+  const [editing, setEditing] = useState<any | 'new' | null>(null);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>Staff</h2>
+        <Button variant="secondary" onClick={() => setEditing('new')}>
+          Add staff
+        </Button>
+      </div>
+      <Alert onRetry={reload}>{error}</Alert>
+      {loading && !data ? <Loading /> : null}
+      {data ? (
+        <table>
+          <tbody>
+            {data.users.map((u: any) => (
+              <tr key={u.id} className={u.active ? '' : 'inactive'}>
+                <td>
+                  {u.name} {u.id === me?.user.id ? <span className="muted">(you)</span> : null}
+                  <div className="muted small">{u.mobile}</div>
+                </td>
+                <td>
+                  {roleName[u.role]}
+                  {u.storeId ? <div className="muted small">{stores.find((s) => s.id === u.storeId)?.name}</div> : null}
+                </td>
+                <td>{u.active ? 'Active' : 'Switched off'}</td>
+                <td>
+                  {u.id !== me?.user.id ? (
+                    <button className="link" onClick={() => setEditing(u)}>
+                      Edit
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      <p className="muted small">Cashiers can bill and look up items. Store managers can also receive goods, move stock, take returns and see their store's reports. Owners see everything.</p>
+      {editing ? (
+        <UserModal
+          user={editing === 'new' ? null : editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void reload();
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function UserModal({ user, onClose, onSaved }: { user: any | null; onClose: () => void; onSaved: () => void }) {
+  const { stores } = useSession();
+  const active = stores.filter((s) => s.active);
+  const [f, setF] = useState({ name: user?.name ?? '', mobile: user?.mobile ?? '', password: '', role: user?.role ?? 'cashier', storeId: user?.storeId ?? active[0]?.id ?? '', active: user?.active ?? true });
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title={user ? `Edit ${user.name}` : 'Add staff'} onClose={onClose}>
+      <Field label="Name" value={f.name} maxLength={120} onChange={(e) => setF({ ...f, name: e.target.value })} />
+      {!user ? <Field label="Mobile (used to log in)" inputMode="numeric" maxLength={10} value={f.mobile} onChange={(e) => setF({ ...f, mobile: e.target.value.replace(/\D/g, '') })} /> : null}
+      <Field label={user ? 'New password (leave blank to keep)' : 'Password'} type="password" autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} hint="At least 8 characters." />
+      <Select label="Role" value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
+        <option value="cashier">Cashier</option>
+        <option value="manager">Store manager</option>
+        <option value="owner">Owner (all stores)</option>
+      </Select>
+      {f.role !== 'owner' ? (
+        <Select label="Works at" value={f.storeId} onChange={(e) => setF({ ...f, storeId: e.target.value })}>
+          {active.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.code} · {s.name}
+            </option>
+          ))}
+        </Select>
+      ) : null}
+      {user ? (
+        <label className="check">
+          <input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Can log in
+        </label>
+      ) : null}
+      <Alert>{error}</Alert>
+      <div className="modal-actions">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          busy={busy}
+          onClick={() =>
+            void run(async () => {
+              const storeId = f.role === 'owner' ? undefined : f.storeId;
+              if (user) await patch(`/users/${user.id}`, { name: f.name, role: f.role, storeId: storeId ?? null, active: f.active, ...(f.password ? { password: f.password } : {}) });
+              else await post('/users', { name: f.name, mobile: f.mobile, password: f.password, role: f.role, storeId });
+              onSaved();
+            })
+          }
+        >
+          Save
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+function BusinessCard() {
+  const { me, refresh } = useSession();
+  const { busy, error, run } = useAction();
+  const [name, setName] = useState(me?.org.name ?? '');
+  const [neg, setNeg] = useState(me?.org.allowNegativeStock ?? false);
+  return (
+    <div className="card">
+      <h2>Business</h2>
+      <Field label="Business name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+      <label className="check">
+        <input type="checkbox" checked={neg} onChange={(e) => setNeg(e.target.checked)} /> Allow billing items the system shows as out of stock
+      </label>
+      <p className="muted small">Leave this off for accurate stock. Turn it on only if stock entry is not complete yet.</p>
+      <Alert>{error}</Alert>
+      <Button busy={busy} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg }); await refresh(); })}>
+        Save
+      </Button>
+    </div>
+  );
+}
+
+function PasswordCard() {
+  const { busy, error, run } = useAction();
+  const [f, setF] = useState({ currentPassword: '', newPassword: '' });
+  const [done, setDone] = useState(false);
+  return (
+    <div className="card">
+      <h2>Change my password</h2>
+      <Field label="Current password" type="password" autoComplete="current-password" value={f.currentPassword} onChange={(e) => setF({ ...f, currentPassword: e.target.value })} />
+      <Field label="New password" type="password" autoComplete="new-password" value={f.newPassword} onChange={(e) => setF({ ...f, newPassword: e.target.value })} hint="At least 8 characters. Logs you out on other devices." />
+      <Alert>{error}</Alert>
+      {done ? <Alert kind="success">Password changed.</Alert> : null}
+      <Button
+        busy={busy}
+        onClick={() =>
+          void run(async () => {
+            await post('/auth/change-password', f);
+            setF({ currentPassword: '', newPassword: '' });
+            setDone(true);
+          })
+        }
+      >
+        Change password
+      </Button>
+    </div>
+  );
+}

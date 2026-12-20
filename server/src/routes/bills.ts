@@ -1,0 +1,375 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { withTx, type Queryable, type Tx } from '../db.js';
+import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
+import { AppError, badRequest, conflict, notFound } from '../errors.js';
+import { computeBill, roundToRupee, splitInclusive, type GstMode } from '../gst.js';
+import { financialYear, istRange } from '../dates.js';
+import { changeStock, orgAllowsNegative } from '../stock.js';
+import { day, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+
+const idempotencyKey = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{8,64}$/, 'Invalid request key');
+
+const createBillSchema = z.object({
+  storeId: uuid.optional(),
+  idempotencyKey,
+  customerId: uuid.nullable().optional(),
+  lines: z
+    .array(z.object({ variantId: uuid, qty, discountPaise: paise.default(0) }))
+    .min(1, 'Add at least one item')
+    .max(300, 'A bill can have at most 300 lines'),
+  billDiscountPaise: paise.default(0),
+  payments: z
+    .array(
+      z.object({
+        method: z.enum(['cash', 'upi', 'card', 'store_credit']),
+        amountPaise: paise.refine((n) => n > 0, 'Payment must be more than zero'),
+        reference: z.string().trim().max(60).default(''),
+      }),
+    )
+    .max(10),
+});
+
+const returnSchema = z.object({
+  idempotencyKey,
+  lines: z.array(z.object({ billLineId: uuid, qty })).min(1, 'Pick at least one item to return').max(300),
+  refundMethod: z.enum(['cash', 'upi', 'card', 'store_credit']),
+  reason: z.string().trim().max(200).default(''),
+});
+
+async function nextDocNumber(tx: Tx, storeId: string, docType: 'invoice' | 'credit_note', fy: string): Promise<number> {
+  // Row lock on the counter makes numbers gapless and unique even with many tills billing at once.
+  // If the bill later fails, the transaction rolls back and the number is reused.
+  const { rows } = await tx.query<{ last_no: number }>(
+    `INSERT INTO doc_counters(store_id, doc_type, fy, last_no) VALUES ($1, $2, $3, 1)
+     ON CONFLICT (store_id, doc_type, fy) DO UPDATE SET last_no = doc_counters.last_no + 1
+     RETURNING last_no`,
+    [storeId, docType, fy],
+  );
+  return rows[0]!.last_no;
+}
+
+function storeScope(user: SessionUser): string | null {
+  return user.role === 'owner' ? null : user.storeId;
+}
+
+export async function getBill(db: Queryable, user: SessionUser, id: string) {
+  const { rows } = await db.query(
+    `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", b.created_at AS "createdAt",
+            b.gross_paise AS "grossPaise", b.discount_paise AS "discountPaise", b.taxable_paise AS "taxablePaise",
+            b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.round_off_paise AS "roundOffPaise",
+            b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice",
+            json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin) AS store,
+            o.name AS "businessName",
+            CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'mobile', c.mobile, 'name', c.name) END AS customer,
+            u.name AS "cashierName"
+       FROM bills b JOIN stores s ON s.id = b.store_id JOIN orgs o ON o.id = b.org_id
+       LEFT JOIN customers c ON c.id = b.customer_id JOIN users u ON u.id = b.cashier_id
+      WHERE b.id = $1 AND b.org_id = $2 AND ($3::uuid IS NULL OR b.store_id = $3)`,
+    [id, user.orgId, storeScope(user)],
+  );
+  if (!rows[0]) throw notFound('Bill');
+  const [lines, payments, creditNotes] = await Promise.all([
+    db.query(
+      `SELECT id, line_no AS "lineNo", variant_id AS "variantId", product_name AS "productName", variant_label AS "variantLabel", hsn,
+              qty, unit_price_paise AS "unitPricePaise", gross_paise AS "grossPaise", discount_paise AS "discountPaise",
+              net_paise AS "netPaise", gst_rate_bp AS "gstRateBp", taxable_paise AS "taxablePaise",
+              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", returned_qty AS "returnedQty"
+         FROM bill_lines WHERE bill_id = $1 ORDER BY line_no`,
+      [id],
+    ),
+    db.query(
+      `SELECT bp.method, bp.amount_paise AS "amountPaise", bp.reference FROM bill_payments bp WHERE bp.bill_id = $1 ORDER BY bp.method`,
+      [id],
+    ),
+    db.query(
+      `SELECT id, note_no AS "noteNo", total_paise AS "totalPaise", refund_method AS "refundMethod", balance_paise AS "balancePaise",
+              reason, created_at AS "createdAt"
+         FROM credit_notes WHERE bill_id = $1 ORDER BY created_at`,
+      [id],
+    ),
+  ]);
+  return { ...rows[0], lines: lines.rows, payments: payments.rows, creditNotes: creditNotes.rows };
+}
+
+export async function billRoutes(app: FastifyInstance): Promise<void> {
+  app.post('/bills', async (req, reply) => {
+    const user = requireUser(req);
+    const body = parse(createBillSchema, req.body);
+    const storeId = await resolveStore(app.db, user, body.storeId);
+
+    // Same request sent twice (double tap, network retry): return the first bill, never bill twice.
+    const existing = await app.db.query('SELECT id FROM bills WHERE org_id = $1 AND idempotency_key = $2', [user.orgId, body.idempotencyKey]);
+    if (existing.rows[0]) return reply.status(200).send({ bill: await getBill(app.db, user, existing.rows[0].id), duplicate: true });
+
+    let billId: string;
+    try {
+      billId = await withTx(app.db, async (tx) => {
+        const store = (await tx.query('SELECT code, gstin FROM stores WHERE id = $1', [storeId])).rows[0]!;
+        const registered = !!store.gstin;
+
+        const variantIds = [...new Set(body.lines.map((l) => l.variantId))];
+        const vres = await tx.query(
+          `SELECT v.id, v.size, v.colour, v.price_paise, v.active AS v_active, p.name, p.hsn, p.gst_mode, p.gst_rate_bp, p.active AS p_active
+             FROM variants v JOIN products p ON p.id = v.product_id
+            WHERE v.org_id = $1 AND v.id = ANY($2)`,
+          [user.orgId, variantIds],
+        );
+        const byId = new Map(vres.rows.map((r) => [r.id as string, r]));
+        for (const id of variantIds) {
+          const v = byId.get(id);
+          if (!v) throw notFound('One of the items');
+          if (!v.v_active || !v.p_active) throw badRequest(`"${v.name}" is switched off and cannot be sold.`);
+        }
+
+        if (body.customerId) {
+          const c = await tx.query('SELECT 1 FROM customers WHERE id = $1 AND org_id = $2', [body.customerId, user.orgId]);
+          if (!c.rowCount) throw notFound('Customer');
+        }
+
+        let totals;
+        try {
+          totals = computeBill(
+            body.lines.map((l) => {
+              const v = byId.get(l.variantId)!;
+              return { qty: l.qty, unitPricePaise: v.price_paise, lineDiscountPaise: l.discountPaise, gstMode: v.gst_mode as GstMode, fixedRateBp: v.gst_rate_bp };
+            }),
+            body.billDiscountPaise,
+            registered,
+          );
+        } catch (err) {
+          throw badRequest((err as Error).message);
+        }
+
+        const paid = body.payments.reduce((a, p) => a + p.amountPaise, 0);
+        if (paid !== totals.total) {
+          throw new AppError(400, 'payment_mismatch', `Payments add up to ₹${(paid / 100).toFixed(2)} but the bill is ₹${(totals.total / 100).toFixed(2)}.`, {
+            totalPaise: totals.total,
+            paidPaise: paid,
+          });
+        }
+
+        // Store credit: lock each credit note and take the amount from its balance.
+        const used = new Map<string, number>();
+        const paymentRows: { method: string; amount: number; reference: string; creditNoteId: string | null }[] = [];
+        for (const p of body.payments) {
+          if (p.method !== 'store_credit') {
+            paymentRows.push({ method: p.method, amount: p.amountPaise, reference: p.reference, creditNoteId: null });
+            continue;
+          }
+          const ref = p.reference.toUpperCase();
+          const cn = await tx.query('SELECT id, balance_paise FROM credit_notes WHERE org_id = $1 AND note_no = $2 FOR UPDATE', [user.orgId, ref]);
+          const note = cn.rows[0];
+          if (!note) throw badRequest(`Credit note ${ref || '(blank)'} not found.`);
+          const left = note.balance_paise - (used.get(note.id) ?? 0);
+          if (left < p.amountPaise) throw badRequest(`Credit note ${ref} has only ₹${(left / 100).toFixed(2)} left.`);
+          used.set(note.id, (used.get(note.id) ?? 0) + p.amountPaise);
+          paymentRows.push({ method: p.method, amount: p.amountPaise, reference: ref, creditNoteId: note.id });
+        }
+
+        const now = new Date();
+        const fy = financialYear(now);
+        const seq = await nextDocNumber(tx, storeId, 'invoice', fy);
+        const invoiceNo = `${store.code}/${fy}/${seq}`;
+
+        const b = await tx.query<{ id: string }>(
+          `INSERT INTO bills(org_id, store_id, invoice_no, customer_id, cashier_id, gross_paise, discount_paise, taxable_paise,
+                             cgst_paise, sgst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+          [
+            user.orgId, storeId, invoiceNo, body.customerId ?? null, user.id, totals.gross, totals.discount, totals.taxable,
+            totals.cgst, totals.sgst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
+          ],
+        );
+        const id = b.rows[0]!.id;
+
+        for (let i = 0; i < body.lines.length; i++) {
+          const l = body.lines[i]!;
+          const v = byId.get(l.variantId)!;
+          const t = totals.lines[i]!;
+          const label = [v.size, v.colour].filter(Boolean).join(' / ');
+          await tx.query(
+            `INSERT INTO bill_lines(bill_id, line_no, variant_id, product_name, variant_label, hsn, qty, unit_price_paise, gross_paise,
+                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+            [id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst],
+          );
+        }
+
+        for (const p of paymentRows) {
+          await tx.query('INSERT INTO bill_payments(bill_id, method, amount_paise, reference, credit_note_id) VALUES ($1, $2, $3, $4, $5)', [
+            id, p.method, p.amount, p.reference, p.creditNoteId,
+          ]);
+        }
+        for (const [noteId, amount] of used) {
+          await tx.query('UPDATE credit_notes SET balance_paise = balance_paise - $2 WHERE id = $1', [noteId, amount]);
+        }
+
+        // Take stock out, one row per item, in a fixed order (no deadlocks between tills).
+        const allowNegative = await orgAllowsNegative(tx, user.orgId);
+        const perVariant = new Map<string, number>();
+        for (const l of body.lines) perVariant.set(l.variantId, (perVariant.get(l.variantId) ?? 0) + l.qty);
+        for (const [variantId, q] of [...perVariant.entries()].sort(([a], [b2]) => a.localeCompare(b2))) {
+          try {
+            await changeStock(tx, { orgId: user.orgId, storeId, variantId, delta: -q, kind: 'sale', refId: id, userId: user.id }, allowNegative);
+          } catch (err) {
+            if (err instanceof AppError && err.code === 'insufficient_stock') {
+              const v = byId.get(variantId)!;
+              const label = [v.name, v.size, v.colour].filter(Boolean).join(' ');
+              throw new AppError(409, 'insufficient_stock', `Not enough stock of ${label}: only ${Math.max(0, (err.details as { available: number }).available)} left.`, err.details);
+            }
+            throw err;
+          }
+        }
+        return id;
+      });
+    } catch (err) {
+      // Two identical requests raced: the loser returns the winner's bill.
+      if ((err as { code?: string; constraint?: string }).code === '23505' && String((err as { constraint?: string }).constraint).includes('idempotency')) {
+        const again = await app.db.query('SELECT id FROM bills WHERE org_id = $1 AND idempotency_key = $2', [user.orgId, body.idempotencyKey]);
+        if (again.rows[0]) return reply.status(200).send({ bill: await getBill(app.db, user, again.rows[0].id), duplicate: true });
+      }
+      throw err;
+    }
+    return reply.status(201).send({ bill: await getBill(app.db, user, billId) });
+  });
+
+  app.get('/bills', async (req) => {
+    const user = requireUser(req);
+    const q = parse(z.object({ storeId: uuid.optional(), from: day.optional(), to: day.optional(), q: z.string().trim().max(60).default(''), page, pageSize }), req.query);
+    const storeId = await resolveStoreFilter(app.db, user, q.storeId);
+    let range: { start: Date; end: Date } | null = null;
+    if (q.from || q.to) {
+      try {
+        range = istRange(q.from ?? q.to!, q.to ?? q.from!);
+      } catch (err) {
+        throw badRequest((err as Error).message);
+      }
+    }
+    const search = q.q.toUpperCase();
+    const { rows } = await app.db.query(
+      `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", s.code AS "storeCode", b.total_paise AS "totalPaise",
+              b.created_at AS "createdAt", c.mobile AS "customerMobile", c.name AS "customerName", u.name AS "cashierName",
+              EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.bill_id = b.id) AS "hasReturns",
+              count(*) OVER() AS total
+         FROM bills b JOIN stores s ON s.id = b.store_id LEFT JOIN customers c ON c.id = b.customer_id JOIN users u ON u.id = b.cashier_id
+        WHERE b.org_id = $1 AND ($2::uuid IS NULL OR b.store_id = $2)
+          AND ($3::timestamptz IS NULL OR b.created_at >= $3) AND ($4::timestamptz IS NULL OR b.created_at < $4)
+          AND ($5 = '' OR b.invoice_no LIKE '%' || $5 || '%' OR c.mobile LIKE '%' || $5 || '%')
+        ORDER BY b.created_at DESC LIMIT $6 OFFSET $7`,
+      [user.orgId, storeId, range?.start ?? null, range?.end ?? null, search, q.pageSize, (q.page - 1) * q.pageSize],
+    );
+    return { total: rows[0]?.total ?? 0, bills: rows.map(({ total: _t, ...r }) => r) };
+  });
+
+  app.get('/bills/:id', async (req) => {
+    const user = requireUser(req);
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    return { bill: await getBill(app.db, user, id) };
+  });
+
+  // Return items from a bill: issues a GST credit note, puts stock back, refunds or gives store credit.
+  app.post('/bills/:id/returns', async (req, reply) => {
+    const user = requireRole(req, 'owner', 'manager');
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(returnSchema, req.body);
+
+    const dup = await app.db.query('SELECT id FROM credit_notes WHERE org_id = $1 AND idempotency_key = $2', [user.orgId, body.idempotencyKey]);
+    if (dup.rows[0]) return reply.status(200).send({ bill: await getBill(app.db, user, id), duplicate: true });
+
+    try {
+      await withTx(app.db, async (tx) => {
+        const bres = await tx.query(
+          `SELECT b.id, b.store_id, b.customer_id, s.code FROM bills b JOIN stores s ON s.id = b.store_id
+            WHERE b.id = $1 AND b.org_id = $2 AND ($3::uuid IS NULL OR b.store_id = $3) FOR UPDATE OF b`,
+          [id, user.orgId, storeScope(user)],
+        );
+        const bill = bres.rows[0];
+        if (!bill) throw notFound('Bill');
+
+        const requested = new Map<string, number>();
+        for (const l of body.lines) requested.set(l.billLineId, (requested.get(l.billLineId) ?? 0) + l.qty);
+
+        const lres = await tx.query(
+          `SELECT id, variant_id, qty, returned_qty, net_paise, taxable_paise, cgst_paise, sgst_paise, gst_rate_bp, product_name
+             FROM bill_lines WHERE bill_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE`,
+          [id, [...requested.keys()]],
+        );
+        if (lres.rows.length !== requested.size) throw notFound('One of the bill items');
+
+        const out: { line: (typeof lres.rows)[number]; q: number; net: number; taxable: number; cgst: number; sgst: number }[] = [];
+        for (const line of lres.rows) {
+          const q = requested.get(line.id)!;
+          const remaining = line.qty - line.returned_qty;
+          if (q > remaining) throw conflict(`Only ${remaining} of "${line.product_name}" can still be returned.`);
+          if (q === remaining) {
+            // Last pieces of this line: refund exactly what is left, so totals always reconcile to the paisa.
+            const prev = await tx.query(
+              `SELECT COALESCE(sum(net_paise),0) AS net, COALESCE(sum(taxable_paise),0) AS taxable,
+                      COALESCE(sum(cgst_paise),0) AS cgst, COALESCE(sum(sgst_paise),0) AS sgst
+                 FROM credit_note_lines WHERE bill_line_id = $1`,
+              [line.id],
+            );
+            const p = prev.rows[0]!;
+            out.push({ line, q, net: line.net_paise - p.net, taxable: line.taxable_paise - p.taxable, cgst: line.cgst_paise - p.cgst, sgst: line.sgst_paise - p.sgst });
+          } else {
+            const net = Math.round((line.net_paise * q) / line.qty);
+            out.push({ line, q, net, ...splitInclusive(net, line.gst_rate_bp) });
+          }
+        }
+
+        const netTotal = out.reduce((a, o) => a + o.net, 0);
+        const { total, roundOff } = roundToRupee(netTotal);
+        const fy = financialYear(new Date());
+        const seq = await nextDocNumber(tx, bill.store_id, 'credit_note', fy);
+        const noteNo = `${bill.code}/CN${fy}/${seq}`;
+        const cn = await tx.query<{ id: string }>(
+          `INSERT INTO credit_notes(org_id, store_id, note_no, bill_id, customer_id, taxable_paise, cgst_paise, sgst_paise, round_off_paise,
+                                    total_paise, refund_method, balance_paise, reason, idempotency_key, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+          [
+            user.orgId, bill.store_id, noteNo, id, bill.customer_id,
+            out.reduce((a, o) => a + o.taxable, 0), out.reduce((a, o) => a + o.cgst, 0), out.reduce((a, o) => a + o.sgst, 0),
+            roundOff, total, body.refundMethod, body.refundMethod === 'store_credit' ? total : 0, body.reason, body.idempotencyKey, user.id,
+          ],
+        );
+        const cnId = cn.rows[0]!.id;
+        for (const o of out) {
+          await tx.query(
+            `INSERT INTO credit_note_lines(credit_note_id, bill_line_id, variant_id, qty, gst_rate_bp, net_paise, taxable_paise, cgst_paise, sgst_paise)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [cnId, o.line.id, o.line.variant_id, o.q, o.line.gst_rate_bp, o.net, o.taxable, o.cgst, o.sgst],
+          );
+          await tx.query('UPDATE bill_lines SET returned_qty = returned_qty + $2 WHERE id = $1', [o.line.id, o.q]);
+        }
+        const perVariant = new Map<string, number>();
+        for (const o of out) perVariant.set(o.line.variant_id, (perVariant.get(o.line.variant_id) ?? 0) + o.q);
+        for (const [variantId, q] of [...perVariant.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+          await changeStock(tx, { orgId: user.orgId, storeId: bill.store_id, variantId, delta: q, kind: 'return', refId: cnId, userId: user.id }, true);
+        }
+      });
+    } catch (err) {
+      if ((err as { code?: string; constraint?: string }).code === '23505' && String((err as { constraint?: string }).constraint).includes('idempotency')) {
+        return reply.status(200).send({ bill: await getBill(app.db, user, id), duplicate: true });
+      }
+      throw err;
+    }
+    return reply.status(201).send({ bill: await getBill(app.db, user, id) });
+  });
+
+  app.get('/credit-notes', async (req) => {
+    const user = requireUser(req);
+    const q = parse(z.object({ noteNo: z.string().trim().min(3).max(30) }), req.query);
+    const { rows } = await app.db.query(
+      `SELECT cn.id, cn.note_no AS "noteNo", cn.total_paise AS "totalPaise", cn.balance_paise AS "balancePaise",
+              cn.refund_method AS "refundMethod", cn.created_at AS "createdAt", b.invoice_no AS "invoiceNo"
+         FROM credit_notes cn JOIN bills b ON b.id = cn.bill_id WHERE cn.org_id = $1 AND cn.note_no = $2`,
+      [user.orgId, q.noteNo.toUpperCase()],
+    );
+    if (!rows[0]) throw notFound('Credit note');
+    return { creditNote: rows[0] };
+  });
+}

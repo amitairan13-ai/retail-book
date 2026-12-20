@@ -1,0 +1,185 @@
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { get, post, qs } from '../api';
+import { useSession } from '../session';
+import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useLoad } from '../components/ui';
+import { ItemPicker } from '../components/ItemPicker';
+import { dateTime, money, paiseToInput, toPaise, variantLabel } from '../format';
+
+export function PurchasesPage() {
+  const { storeId } = useSession();
+  const [page, setPage] = useState(1);
+  const { data, error, loading, reload } = useLoad(() => get(`/purchases${qs({ storeId, page, pageSize: 50 })}`), [storeId, page]);
+  return (
+    <div>
+      <PageHead title="Purchases">
+        <Link className="btn btn-primary" to="/purchases/new">
+          Receive goods
+        </Link>
+      </PageHead>
+      <Alert onRetry={reload}>{error}</Alert>
+      {loading && !data ? (
+        <Loading />
+      ) : data?.purchases.length === 0 ? (
+        <Empty>No purchases yet. Use "Receive goods" when stock arrives from a supplier.</Empty>
+      ) : data ? (
+        <>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Supplier</th>
+                  <th>Their invoice</th>
+                  <th className="num">Pieces</th>
+                  <th className="num">Cost</th>
+                  <th>By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.purchases.map((p: any) => (
+                  <tr key={p.id}>
+                    <td>{dateTime(p.createdAt)}</td>
+                    <td>{p.supplierName ?? <span className="muted">–</span>}</td>
+                    <td>{p.supplierInvoiceNo}</td>
+                    <td className="num">{p.totalQty}</td>
+                    <td className="num">{money(p.totalCostPaise)}</td>
+                    <td>{p.createdBy}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pager page={page} pageSize={50} total={data.total} onPage={setPage} />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function NewPurchasePage() {
+  const { storeId } = useSession();
+  const navigate = useNavigate();
+  const suppliers = useLoad(() => get('/suppliers'), []);
+  const [supplierId, setSupplierId] = useState('');
+  const [invoiceNo, setInvoiceNo] = useState('');
+  const [lines, setLines] = useState<{ v: any; qty: string; cost: string }[]>([]);
+  const [addingSupplier, setAddingSupplier] = useState(false);
+  const { busy, error, run } = useAction();
+
+  const add = (v: any) => {
+    if (lines.some((l) => l.v.id === v.id)) return;
+    setLines([...lines, { v, qty: '1', cost: v.costPaise ? paiseToInput(v.costPaise) : '' }]);
+  };
+  const total = lines.reduce((a, l) => a + (Number(l.qty) || 0) * (toPaise(l.cost) ?? 0), 0);
+
+  const save = () =>
+    void run(async () => {
+      if (!lines.length) throw new Error('Add at least one item.');
+      const body = lines.map((l, i) => {
+        const qty = Number(l.qty);
+        const cost = toPaise(l.cost);
+        if (!Number.isInteger(qty) || qty < 1) throw new Error(`Row ${i + 1}: enter a quantity.`);
+        if (cost === null) throw new Error(`Row ${i + 1}: check the cost.`);
+        return { variantId: l.v.id, qty, costPaise: cost };
+      });
+      await post('/purchases', { storeId, supplierId: supplierId || null, supplierInvoiceNo: invoiceNo, lines: body });
+      navigate('/purchases');
+    });
+
+  return (
+    <div>
+      <PageHead title="Receive goods" />
+      <div className="card">
+        <div className="grid2">
+          <div>
+            <Select label="Supplier" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+              <option value="">No supplier</option>
+              {suppliers.data?.suppliers.map((s: any) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </Select>
+            <button className="link" onClick={() => setAddingSupplier(true)}>
+              + New supplier
+            </button>
+          </div>
+          <Field label="Supplier invoice number" value={invoiceNo} maxLength={40} onChange={(e) => setInvoiceNo(e.target.value)} />
+        </div>
+      </div>
+      <div className="card">
+        <h2>Items received</h2>
+        <ItemPicker storeId={storeId} onPick={add} />
+        {lines.length ? (
+          <table className="edit-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Qty</th>
+                <th>Cost ₹ each</th>
+                <th className="num">Line cost</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={l.v.id}>
+                  <td>
+                    {l.v.productName} <span className="muted">{variantLabel(l.v)}</span>
+                  </td>
+                  <td><input aria-label="Quantity" inputMode="numeric" value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: e.target.value.replace(/\D/g, '') } : x)))} /></td>
+                  <td><input aria-label="Cost" inputMode="decimal" value={l.cost} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, cost: e.target.value } : x)))} /></td>
+                  <td className="num">{money((Number(l.qty) || 0) * (toPaise(l.cost) ?? 0))}</td>
+                  <td><button className="icon-btn" aria-label="Remove" onClick={() => setLines(lines.filter((_, j) => j !== i))}>×</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <Empty>Scan or search the items that arrived.</Empty>
+        )}
+        <p>
+          <strong>Total cost: {money(total)}</strong>
+        </p>
+      </div>
+      <Alert>{error}</Alert>
+      <div className="form-actions">
+        <Button busy={busy} onClick={save}>
+          Add to stock
+        </Button>
+      </div>
+      {addingSupplier ? (
+        <SupplierModal
+          onClose={() => setAddingSupplier(false)}
+          onSaved={(s) => {
+            setAddingSupplier(false);
+            suppliers.setData({ suppliers: [...(suppliers.data?.suppliers ?? []), s] });
+            setSupplierId(s.id);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function SupplierModal({ onClose, onSaved }: { onClose: () => void; onSaved: (s: any) => void }) {
+  const [f, setF] = useState({ name: '', phone: '', gstin: '' });
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title="New supplier" onClose={onClose}>
+      <Field label="Name" value={f.name} maxLength={160} onChange={(e) => setF({ ...f, name: e.target.value })} />
+      <Field label="Phone" value={f.phone} maxLength={20} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+      <Field label="GSTIN" value={f.gstin} maxLength={15} onChange={(e) => setF({ ...f, gstin: e.target.value.toUpperCase() })} />
+      <Alert>{error}</Alert>
+      <div className="modal-actions">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button busy={busy} onClick={() => void run(async () => onSaved((await post('/suppliers', f)).supplier))}>
+          Save
+        </Button>
+      </div>
+    </Modal>
+  );
+}

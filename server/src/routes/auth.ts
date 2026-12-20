@@ -1,0 +1,114 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { withTx } from '../db.js';
+import {
+  burnPasswordCheck,
+  clearSessionCookie,
+  createSession,
+  deleteSession,
+  hashPassword,
+  requireUser,
+  setSessionCookie,
+  verifyPassword,
+} from '../auth.js';
+import { AppError, conflict } from '../errors.js';
+import { gstin, mobile, name, parse, password, storeCode } from '../validate.js';
+
+const signupSchema = z.object({
+  businessName: name,
+  ownerName: name,
+  mobile,
+  password,
+  storeName: name,
+  storeCode,
+  gstin: gstin.optional().or(z.literal('').transform(() => undefined)),
+});
+
+const loginSchema = z.object({ mobile, password: z.string().min(1).max(128) });
+
+const authLimit = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
+
+export async function authRoutes(app: FastifyInstance): Promise<void> {
+  const secure = app.opts.isProduction;
+
+  app.post('/auth/signup', authLimit, async (req, reply) => {
+    const body = parse(signupSchema, req.body);
+    const passwordHash = await hashPassword(body.password);
+    const { userId } = await withTx(app.db, async (tx) => {
+      const existing = await tx.query('SELECT 1 FROM users WHERE mobile = $1', [body.mobile]);
+      if (existing.rowCount) throw conflict('This mobile number is already registered. Please log in.');
+      const org = await tx.query<{ id: string }>('INSERT INTO orgs(name) VALUES ($1) RETURNING id', [body.businessName]);
+      const orgId = org.rows[0]!.id;
+      await tx.query('INSERT INTO stores(org_id, code, name, gstin, state_code) VALUES ($1, $2, $3, $4, $5)', [
+        orgId,
+        body.storeCode,
+        body.storeName,
+        body.gstin ?? null,
+        body.gstin ? body.gstin.slice(0, 2) : null,
+      ]);
+      const user = await tx.query<{ id: string }>(
+        `INSERT INTO users(org_id, name, mobile, password_hash, role) VALUES ($1, $2, $3, $4, 'owner') RETURNING id`,
+        [orgId, body.ownerName, body.mobile, passwordHash],
+      );
+      return { userId: user.rows[0]!.id };
+    });
+    const session = await createSession(app.db, userId, app.opts.sessionDays);
+    setSessionCookie(reply, session.token, session.expiresAt, secure);
+    return reply.status(201).send({ ok: true });
+  });
+
+  app.post('/auth/login', authLimit, async (req, reply) => {
+    const body = parse(loginSchema, req.body);
+    const { rows } = await app.db.query('SELECT id, password_hash, active FROM users WHERE mobile = $1', [body.mobile]);
+    const user = rows[0];
+    if (!user) {
+      await burnPasswordCheck(body.password);
+      throw new AppError(401, 'bad_credentials', 'Wrong mobile number or password.');
+    }
+    const ok = await verifyPassword(body.password, user.password_hash);
+    if (!ok) throw new AppError(401, 'bad_credentials', 'Wrong mobile number or password.');
+    if (!user.active) throw new AppError(403, 'inactive', 'This account has been switched off. Ask your shop owner.');
+    const session = await createSession(app.db, user.id, app.opts.sessionDays);
+    setSessionCookie(reply, session.token, session.expiresAt, secure);
+    return { ok: true };
+  });
+
+  app.post('/auth/logout', async (req, reply) => {
+    if (req.user) await deleteSession(app.db, req.user.sessionId);
+    clearSessionCookie(reply, secure);
+    return { ok: true };
+  });
+
+  app.get('/auth/me', async (req) => {
+    const user = requireUser(req);
+    const { rows } = await app.db.query(
+      `SELECT o.name AS org_name, o.allow_negative_stock,
+              s.id AS store_id, s.name AS store_name, s.code AS store_code
+         FROM orgs o LEFT JOIN stores s ON s.id = $2
+        WHERE o.id = $1`,
+      [user.orgId, user.storeId],
+    );
+    const r = rows[0]!;
+    return {
+      user: { id: user.id, name: user.name, mobile: user.mobile, role: user.role, storeId: user.storeId },
+      org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock },
+      store: user.storeId ? { id: r.store_id, name: r.store_name, code: r.store_code } : null,
+    };
+  });
+
+  app.post('/auth/change-password', authLimit, async (req) => {
+    const user = requireUser(req);
+    const body = parse(z.object({ currentPassword: z.string().min(1).max(128), newPassword: password }), req.body);
+    const { rows } = await app.db.query('SELECT password_hash FROM users WHERE id = $1', [user.id]);
+    if (!(await verifyPassword(body.currentPassword, rows[0]!.password_hash))) {
+      throw new AppError(400, 'bad_credentials', 'Current password is wrong.');
+    }
+    const hash = await hashPassword(body.newPassword);
+    await withTx(app.db, async (tx) => {
+      await tx.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hash, user.id]);
+      // Log out every other device.
+      await tx.query('DELETE FROM sessions WHERE user_id = $1 AND id <> $2', [user.id, user.sessionId]);
+    });
+    return { ok: true };
+  });
+}
