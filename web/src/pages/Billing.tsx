@@ -5,6 +5,7 @@ import { useSession, useStore } from '../session';
 import { Alert, Button, Modal, errorText, useAction, useDebounced } from '../components/ui';
 import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNumber, qtyText, rate, todayIst, toPaise, variantLabel, type Unit } from '../format';
 import { computeBill, pctToBp, type BillTotals } from '../../../server/src/gst';
+import { GST_STATES, stateName } from '../../../server/src/states';
 import { Icon } from '../components/Icon';
 import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
 import { findOffline, isNetworkError, itemsInCategory, listCategories, markOffline, markOnline, nextDeviceRef, queueBill, refreshCatalog, searchOffline } from '../offline';
@@ -34,9 +35,18 @@ interface Cart {
   billDiscount: string;
   mobile: string;
   customerName: string;
+  /** "Buyer details" open: GSTIN, state, PAN, address, due days go on the bill. */
   b2b: boolean;
   buyerGstin: string;
   buyerName: string;
+  /** Buyer state code when there is no GSTIN ('' = the shop's state). */
+  buyerState: string;
+  buyerPan: string;
+  buyerAddress: string;
+  /** Days to pay an udhaar bill ('' = the customer's usual, else the shop default). */
+  dueDays: string;
+  showTransport: boolean;
+  transport: Transport;
   heldAt?: string;
   /** Bill no. typed at the counter ('' = the next number). */
   billNo: string;
@@ -45,10 +55,56 @@ interface Cart {
   pay: { cash: string; upi: string; card: string; credit: string; creditNo: string; upiRef: string; cardRef: string; udhaar: string };
 }
 
+interface Transport {
+  agent: string;
+  agentPhone: string;
+  transport: string;
+  lrNo: string;
+  caseNo: string;
+  station: string;
+  ewayBillNo: string;
+  orderNo: string;
+}
+const emptyTransport = (): Transport => ({ agent: '', agentPhone: '', transport: '', lrNo: '', caseNo: '', station: '', ewayBillNo: '', orderNo: '' });
+const TRANSPORT_FIELDS: [keyof Transport, string, string][] = [
+  ['agent', 'Agent', ''],
+  ['agentPhone', 'Agent phone', 'numeric'],
+  ['transport', 'Transport', ''],
+  ['lrNo', 'L.R. no.', ''],
+  ['caseNo', 'Case no.', ''],
+  ['station', 'Station', ''],
+  ['ewayBillNo', 'E-way bill no.', 'numeric'],
+  ['orderNo', 'Order no.', ''],
+];
+const PAN_RE = /^[A-Z]{5}\d{4}[A-Z]$/;
+
 const emptyPay = { cash: '', upi: '', card: '', credit: '', creditNo: '', upiRef: '', cardRef: '', udhaar: '' };
-const emptyCart = (): Cart => ({ key: newKey(), items: [], billDiscount: '', mobile: '', customerName: '', b2b: false, buyerGstin: '', buyerName: '', billNo: '', billDate: '', pay: { ...emptyPay } });
+const emptyCart = (): Cart => ({
+  key: newKey(), items: [], billDiscount: '', mobile: '', customerName: '', b2b: false, buyerGstin: '', buyerName: '', buyerState: '', buyerPan: '',
+  buyerAddress: '', dueDays: '', showTransport: false, transport: emptyTransport(), billNo: '', billDate: '', pay: { ...emptyPay },
+});
 const GSTIN_RE = /^\d{2}[A-Z0-9]{13}$/;
 const MAX_HELD = 10;
+
+/** A known customer's saved details fill only the buyer fields still blank. */
+function buyerFill(c: Cart, k: any): Partial<Cart> {
+  const has = !!(k?.gstin || k?.address || k?.pan || k?.stateCode || k?.creditDays != null);
+  return {
+    b2b: c.b2b || has,
+    buyerGstin: c.buyerGstin || k?.gstin || '',
+    buyerName: c.buyerName || k?.businessName || '',
+    buyerState: c.buyerState || (k?.gstin ? '' : k?.stateCode || ''),
+    buyerPan: c.buyerPan || k?.pan || '',
+    buyerAddress: c.buyerAddress || k?.address || '',
+    dueDays: c.dueDays || (k?.creditDays != null ? String(k.creditDays) : ''),
+  };
+}
+
+function trimTransport(t: Transport): Transport {
+  const out = emptyTransport();
+  for (const [k] of TRANSPORT_FIELDS) out[k] = t[k].trim();
+  return out;
+}
 
 /** Saved carts come from older app versions too: fill in anything missing so nothing crashes. */
 function normaliseCart(raw: any): Cart {
@@ -64,6 +120,12 @@ function normaliseCart(raw: any): Cart {
     billNo: typeof raw.billNo === 'string' ? raw.billNo : '',
     billDate: typeof raw.billDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.billDate) ? raw.billDate : '',
     pay: { ...emptyPay, ...(raw.pay ?? {}) },
+    transport: { ...emptyTransport(), ...(raw.transport && typeof raw.transport === 'object' ? raw.transport : {}) },
+    buyerState: typeof raw.buyerState === 'string' ? raw.buyerState : '',
+    buyerPan: typeof raw.buyerPan === 'string' ? raw.buyerPan : '',
+    buyerAddress: typeof raw.buyerAddress === 'string' ? raw.buyerAddress : '',
+    dueDays: typeof raw.dueDays === 'string' ? raw.dueDays : '',
+    showTransport: !!raw.showTransport,
   };
 }
 
@@ -232,9 +294,7 @@ export function BillingPage() {
         setCart((c) => ({
           ...c,
           customerName: c.customerName || r.customer.name || '',
-          // A known business buyer: fill their GSTIN so B2B is one tap.
-          buyerGstin: c.buyerGstin || r.customer.gstin || '',
-          buyerName: c.buyerName || r.customer.businessName || '',
+          ...buyerFill(c, r.customer),
         }));
       })
       .catch((e) => live && setCustomer(e instanceof ApiError && e.status === 404 ? 'new' : null)); // offline: unknown, bill still works
@@ -242,6 +302,27 @@ export function BillingPage() {
       live = false;
     };
   }, [cart.mobile, setCart]);
+
+  // No mobile: a known buyer is found by GSTIN, else by exact name, and fills the other fields.
+  const nameTyped = useDebounced(cart.customerName.trim(), 400);
+  const gstinTyped = GSTIN_RE.test(cart.buyerGstin) ? cart.buyerGstin : '';
+  useEffect(() => {
+    let live = true;
+    if (cart.mobile !== '' || (!nameTyped && !gstinTyped)) {
+      if (cart.mobile === '') setCustomer(null);
+      return;
+    }
+    get(`/customers/match${qs({ name: nameTyped || undefined, gstin: gstinTyped || undefined })}`)
+      .then((r) => {
+        if (!live) return;
+        setCustomer({ id: r.customer.id, name: r.customer.name, khataBalancePaise: r.customer.khataBalancePaise ?? 0 });
+        setCart((c) => ({ ...c, customerName: c.customerName || r.customer.name || '', ...buyerFill(c, r.customer) }));
+      })
+      .catch((e) => live && setCustomer(e instanceof ApiError && e.status === 404 && nameTyped ? 'new' : null));
+    return () => {
+      live = false;
+    };
+  }, [cart.mobile, nameTyped, gstinTyped, setCart]);
 
   /** Adds pieces (+1 each scan) or, for fabric, the metres typed in the popup (in centimetres). */
   const addVariant = (v: any, qtyToAdd = 1) => {
@@ -332,8 +413,17 @@ export function BillingPage() {
 
   const storeState = store?.gstin ? store.gstin.slice(0, 2) : null;
   const buyerGstin = cart.buyerGstin.trim().toUpperCase();
-  const buyerOk = !cart.b2b || (GSTIN_RE.test(buyerGstin) && cart.buyerName.trim().length > 0);
-  const interState = !!store?.gstin && cart.b2b && GSTIN_RE.test(buyerGstin) && !!storeState && buyerGstin.slice(0, 2) !== storeState;
+  const gstinOk = buyerGstin === '' || GSTIN_RE.test(buyerGstin);
+  const buyerBizName = (cart.buyerName.trim() || cart.customerName.trim());
+  const buyerPan = cart.buyerPan.trim().toUpperCase();
+  const dueDaysNum = cart.dueDays === '' ? null : Number(cart.dueDays);
+  const dueDaysOk = dueDaysNum === null || (Number.isInteger(dueDaysNum) && dueDaysNum >= 0 && dueDaysNum <= 365);
+  const ewayOk = cart.transport.ewayBillNo === '' || /^\d{12}$/.test(cart.transport.ewayBillNo);
+  const buyerOk =
+    (!cart.b2b || (gstinOk && (buyerGstin === '' || buyerBizName.length > 0) && (buyerPan === '' || PAN_RE.test(buyerPan)) && dueDaysOk)) && ewayOk;
+  // Place of supply = the buyer's state (from GSTIN, else the state picked), else the shop's.
+  const placeOfSupply: string | null = cart.b2b ? (GSTIN_RE.test(buyerGstin) ? buyerGstin.slice(0, 2) : cart.buyerState || storeState) : storeState;
+  const interState = !!store?.gstin && !!storeState && !!placeOfSupply && placeOfSupply !== storeState;
 
   const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
 
@@ -364,6 +454,8 @@ export function BillingPage() {
   }, [totals]);
   const paid = ['cash', 'upi', 'card', 'credit', 'udhaar'].map((k) => toPaise(cart.pay[k as 'cash'])) as (number | null)[];
   const validMobile = /^[6-9]\d{9}$/.test(cart.mobile);
+  // Udhaar needs only a name; the mobile is optional (reminders need it).
+  const canKhata = cart.customerName.trim().length > 0 && (cart.mobile === '' || validMobile);
   const udhaarPaise = toPaise(cart.pay.udhaar) ?? 0;
   const paidOk = paid.every((p) => p !== null);
   const paidSum = paid.reduce<number>((a, b) => a + (b ?? 0), 0);
@@ -391,10 +483,12 @@ export function BillingPage() {
       const credit = toPaise(cart.pay.credit) ?? 0;
       if (credit > 0 && !cart.pay.creditNo.trim()) throw new Error('Enter the credit note number.');
       if (cart.mobile && !validMobile) throw new Error('Customer mobile must be 10 digits, or leave it blank.');
-      if (udhaarPaise > 0 && !validMobile) throw new Error('Udhaar needs the customer mobile number.');
       if (udhaarPaise > 0 && !cart.customerName.trim()) throw new Error('Enter the customer name for the khata.');
-      if (cart.b2b && !GSTIN_RE.test(buyerGstin)) throw new Error('Enter the buyer GSTIN (15 characters), or switch to B2C.');
-      if (cart.b2b && !cart.buyerName.trim()) throw new Error('Enter the buyer business name for the B2B invoice.');
+      if (cart.b2b && !gstinOk) throw new Error('Buyer GSTIN must be 15 characters, or leave it blank.');
+      if (cart.b2b && buyerGstin && !buyerBizName) throw new Error('Enter the buyer business name for the GST bill.');
+      if (cart.b2b && buyerPan && !PAN_RE.test(buyerPan)) throw new Error('PAN must look like ABCDE1234F, or leave it blank.');
+      if (cart.b2b && !dueDaysOk) throw new Error('Due days must be a whole number from 0 to 365.');
+      if (!ewayOk) throw new Error('E-way bill no. is 12 digits, or leave it blank.');
       if (billNoError) throw new Error(billNoError);
       if (cart.billDate && cart.billDate > today) throw new Error('Bill date cannot be in the future.');
 
@@ -410,8 +504,18 @@ export function BillingPage() {
         storeId,
         idempotencyKey: cart.key,
         // The customer is found or added with the bill itself (one request, also works offline).
-        customer: cart.mobile ? { mobile: cart.mobile, name: cart.customerName.trim() } : null,
-        buyer: cart.b2b ? { gstin: buyerGstin, name: cart.buyerName.trim() } : null,
+        customer: cart.mobile || cart.customerName.trim() ? { mobile: cart.mobile || null, name: cart.customerName.trim() } : null,
+        buyer: cart.b2b
+          ? {
+              gstin: buyerGstin || null,
+              name: buyerBizName,
+              stateCode: GSTIN_RE.test(buyerGstin) ? null : cart.buyerState || null,
+              pan: buyerPan,
+              address: cart.buyerAddress.trim(),
+            }
+          : null,
+        dueDays: cart.b2b ? dueDaysNum : null,
+        transport: Object.values(cart.transport).some((v) => v.trim()) ? trimTransport(cart.transport) : null,
         lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountBp: pctToBp(i.discount) ?? 0 })),
         payments,
         // Only a number the cashier changed is sent; otherwise the server gives the next one.
@@ -452,8 +556,12 @@ export function BillingPage() {
           store: { name: store.name, code: store.code, address: store.address, phone: store.phone, gstin: store.gstin, stateCode: storeState ?? store.stateCode ?? null },
           isTaxInvoice: !!store.gstin, grossPaise: t.gross, discountPaise: t.discount, taxablePaise: t.taxable, cgstPaise: t.cgst, sgstPaise: t.sgst, igstPaise: t.igst,
           roundOffPaise: t.roundOff, totalPaise: t.total,
-          buyerGstin: cart.b2b ? buyerGstin : null, buyerName: cart.b2b ? cart.buyerName.trim() : '', placeOfSupply: cart.b2b ? buyerGstin.slice(0, 2) : storeState,
-          customer: cart.mobile ? { mobile: cart.mobile, name: cart.customerName.trim() } : null,
+          buyerGstin: cart.b2b && buyerGstin ? buyerGstin : null, buyerName: cart.b2b ? buyerBizName : '', placeOfSupply,
+          buyerAddress: cart.b2b ? cart.buyerAddress.trim() : '', buyerPan: cart.b2b ? buyerPan : '',
+          transport: body.transport ?? {}, dueDays: body.dueDays, dueDate: null, previousBalancePaise: 0,
+          jurisdiction: me.org.jurisdiction ?? '', bankName: me.org.bankName ?? '', bankAccount: me.org.bankAccount ?? '', bankIfsc: me.org.bankIfsc ?? '',
+          bankDetails: me.org.bankDetails ?? '', billHeader: me.org.billHeader ?? '', pan: me.org.pan ?? '', showBrandColumn: false,
+          customer: body.customer ? { mobile: body.customer.mobile, name: body.customer.name } : null,
           cashierName: me.user.name,
           lines: cart.items.map((i, k) => {
             const l = t.lines[k]!;
@@ -766,13 +874,13 @@ export function BillingPage() {
       <aside className="billing-side">
         <div className="card side-card">
           <div className="side-head">
-            <h2>Bill type</h2>
+            <h2>Buyer</h2>
             <div className="seg" role="group" aria-label="Bill type">
               <button type="button" className={!cart.b2b ? 'on' : ''} aria-pressed={!cart.b2b} onClick={() => setCart({ ...cart, b2b: false })}>
-                B2C
+                Walk-in
               </button>
               <button type="button" className={cart.b2b ? 'on' : ''} aria-pressed={cart.b2b} onClick={() => setCart({ ...cart, b2b: true })}>
-                B2B (GSTIN)
+                Buyer details
               </button>
             </div>
           </div>
@@ -786,28 +894,105 @@ export function BillingPage() {
                     maxLength={15}
                     autoComplete="off"
                     value={cart.buyerGstin}
-                    aria-invalid={cart.buyerGstin !== '' && !GSTIN_RE.test(buyerGstin) ? true : undefined}
+                    aria-invalid={!gstinOk ? true : undefined}
                     onChange={(e) => setCart({ ...cart, buyerGstin: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })}
-                    placeholder="15 characters"
+                    placeholder="Optional, 15 characters"
                   />
                 </div>
                 <div className="field">
                   <label htmlFor="buyer-name">Business name</label>
-                  <input id="buyer-name" maxLength={160} value={cart.buyerName} onChange={(e) => setCart({ ...cart, buyerName: e.target.value })} />
+                  <input id="buyer-name" maxLength={160} value={cart.buyerName} placeholder={cart.customerName || ''} onChange={(e) => setCart({ ...cart, buyerName: e.target.value })} />
                 </div>
               </div>
-              {cart.buyerGstin && !GSTIN_RE.test(buyerGstin) ? <div className="field-error">GSTIN must be 15 characters, starting with the 2-digit state code.</div> : null}
+              {!gstinOk ? <div className="field-error">GSTIN must be 15 characters, starting with the 2-digit state code.</div> : null}
+              <div className="row2">
+                <div className="field">
+                  <label htmlFor="buyer-state">State</label>
+                  {GSTIN_RE.test(buyerGstin) ? (
+                    <input id="buyer-state" readOnly value={`${buyerGstin.slice(0, 2)}-${stateName(buyerGstin) || 'Unknown state'}`} />
+                  ) : (
+                    <select id="buyer-state" value={cart.buyerState || storeState || ''} onChange={(e) => setCart({ ...cart, buyerState: e.target.value === storeState ? '' : e.target.value })}>
+                      {!storeState ? <option value="">Same as shop</option> : null}
+                      {Object.entries(GST_STATES).map(([code, n]) => (
+                        <option key={code} value={code}>
+                          {code}-{n}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="buyer-pan">PAN</label>
+                  <input
+                    id="buyer-pan"
+                    maxLength={10}
+                    autoComplete="off"
+                    value={cart.buyerPan}
+                    placeholder="Optional"
+                    aria-invalid={buyerPan && !PAN_RE.test(buyerPan) ? true : undefined}
+                    onChange={(e) => setCart({ ...cart, buyerPan: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="buyer-address">Address</label>
+                <input id="buyer-address" maxLength={300} value={cart.buyerAddress} placeholder="Optional" onChange={(e) => setCart({ ...cart, buyerAddress: e.target.value })} />
+              </div>
+              <div className="field">
+                <label htmlFor="buyer-due">Due days (udhaar)</label>
+                <input
+                  id="buyer-due"
+                  inputMode="numeric"
+                  maxLength={3}
+                  value={cart.dueDays}
+                  placeholder={me?.org.creditDays ? String(me.org.creditDays) : '0'}
+                  aria-invalid={!dueDaysOk ? true : undefined}
+                  onChange={(e) => setCart({ ...cart, dueDays: e.target.value.replace(/\D/g, '') })}
+                />
+              </div>
+              {buyerPan && !PAN_RE.test(buyerPan) ? <div className="field-error">PAN must look like ABCDE1234F.</div> : null}
+              {!dueDaysOk ? <div className="field-error">Due days can be 0 to 365.</div> : null}
             </div>
           ) : null}
-          <div className="sub-line">
+          <div className="sub-line" data-testid="place-of-supply">
             {!store?.gstin ? (
               'No GSTIN on this store: bill of supply, no GST.'
             ) : (
               <>
-                Place of supply: <strong>{interState ? `Other state (${buyerGstin.slice(0, 2)})` : 'Same state'}</strong> → {interState ? 'IGST' : 'CGST + SGST'}
+                Place of supply:{' '}
+                <strong>
+                  {placeOfSupply}-{stateName(placeOfSupply) || 'Unknown'} · {interState ? 'IGST' : 'CGST + SGST'}
+                </strong>
               </>
             )}
           </div>
+          <button type="button" className="link-btn small" aria-expanded={cart.showTransport} onClick={() => setCart({ ...cart, showTransport: !cart.showTransport })}>
+            {cart.showTransport ? 'Hide' : 'Add'} transport / agent / e-way bill
+            {!cart.showTransport && Object.values(cart.transport).some((v) => v.trim()) ? ' (filled)' : ''}
+          </button>
+          {cart.showTransport ? (
+            <div className="b2b-box transport-box">
+              <div className="row2">
+                {TRANSPORT_FIELDS.map(([k, label, mode]) => (
+                  <div className="field" key={k}>
+                    <label htmlFor={`tr-${k}`}>{label}</label>
+                    <input
+                      id={`tr-${k}`}
+                      inputMode={mode === 'numeric' ? 'numeric' : undefined}
+                      maxLength={k === 'ewayBillNo' ? 12 : k === 'agentPhone' ? 15 : 80}
+                      value={cart.transport[k]}
+                      aria-invalid={k === 'ewayBillNo' && !ewayOk ? true : undefined}
+                      onChange={(e) =>
+                        setCart({ ...cart, transport: { ...cart.transport, [k]: mode === 'numeric' ? e.target.value.replace(/[^0-9]/g, '') : e.target.value } })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              {!ewayOk ? <div className="field-error">E-way bill no. is 12 digits.</div> : null}
+              <div className="muted small">Only filled fields print on the bill.</div>
+            </div>
+          ) : null}
         </div>
 
         <div className="card side-card">
@@ -885,13 +1070,13 @@ export function BillingPage() {
               <input id="pay-credit" inputMode="decimal" value={cart.pay.credit} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, credit: e.target.value } })} />
               <input aria-label="Credit note number" placeholder="Note no." value={cart.pay.creditNo} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, creditNo: e.target.value.toUpperCase() } })} />
               <label htmlFor="pay-udhaar">Udhaar</label>
-              <input id="pay-udhaar" inputMode="decimal" disabled={!validMobile && !cart.pay.udhaar} value={cart.pay.udhaar} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, udhaar: e.target.value } })} />
-              {validMobile ? (
+              <input id="pay-udhaar" inputMode="decimal" disabled={!canKhata && !cart.pay.udhaar} value={cart.pay.udhaar} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, udhaar: e.target.value } })} />
+              {canKhata ? (
                 <button type="button" className="link-btn small" disabled={!totals || remaining + udhaarPaise <= 0} onClick={() => setCart({ ...cart, pay: { ...cart.pay, udhaar: paiseToInput(Math.max(0, remaining + udhaarPaise)) } })}>
                   Rest on khata
                 </button>
               ) : (
-                <span className="muted small">needs mobile</span>
+                <span className="muted small">needs customer name</span>
               )}
             </div>
           ) : (
@@ -904,14 +1089,14 @@ export function BillingPage() {
               <button
                 type="button"
                 className="udhaar-row"
-                disabled={!totals || !validMobile}
+                disabled={!totals || !canKhata}
                 onClick={() => {
                   setSplit(true);
                   setCart({ ...cart, pay: { ...emptyPay, upiRef: cart.pay.upiRef, cardRef: cart.pay.cardRef, udhaar: paiseToInput(due) } });
                 }}
               >
                 <strong>Udhaar · add to khata</strong>
-                <span className="muted small">{validMobile ? 'whole bill' : 'needs mobile'}</span>
+                <span className="muted small">{canKhata ? 'whole bill' : 'needs customer name'}</span>
               </button>
             </>
           )}

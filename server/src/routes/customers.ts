@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireUser } from '../auth.js';
-import { notFound } from '../errors.js';
+import { badRequest, notFound } from '../errors.js';
 import { mobile, page, pageSize, parse, uuid } from '../validate.js';
 
 const customerCols = `c.id, c.mobile, c.name, c.created_at AS "createdAt", c.gstin, c.business_name AS "businessName",
-  c.khata_balance_paise AS "khataBalancePaise"`;
+  c.khata_balance_paise AS "khataBalancePaise", c.address, c.pan, c.state_code AS "stateCode", c.credit_days AS "creditDays"`;
 
 export async function customerRoutes(app: FastifyInstance): Promise<void> {
   app.get('/customers', async (req) => {
@@ -34,7 +34,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
       `INSERT INTO customers(org_id, mobile, name) VALUES ($1, $2, $3)
        ON CONFLICT (org_id, mobile) DO UPDATE SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE customers.name END
        RETURNING id, mobile, name, created_at AS "createdAt", gstin, business_name AS "businessName",
-                 khata_balance_paise AS "khataBalancePaise", (xmax = 0) AS created`,
+                 khata_balance_paise AS "khataBalancePaise", address, pan, state_code AS "stateCode", credit_days AS "creditDays", (xmax = 0) AS created`,
       [user.orgId, body.mobile, body.name],
     );
     const { created, ...customer } = rows[0]!;
@@ -47,6 +47,28 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     const { rows } = await app.db.query(`SELECT ${customerCols} FROM customers c WHERE c.org_id = $1 AND c.mobile = $2`, [user.orgId, p.mobile]);
     if (!rows[0]) throw notFound('Customer');
     return { customer: rows[0] };
+  });
+
+  // Billing counter: a known buyer typed by GSTIN or exact name (no mobile) fills their details.
+  app.get('/customers/match', async (req) => {
+    const user = requireUser(req);
+    const q = parse(
+      z.object({ gstin: z.string().trim().toUpperCase().regex(/^\d{2}[A-Z0-9]{13}$/).optional(), name: z.string().trim().max(120).optional() }),
+      req.query,
+    );
+    if (q.gstin) {
+      const r = await app.db.query(`SELECT ${customerCols} FROM customers c WHERE c.org_id = $1 AND c.gstin = $2 ORDER BY c.created_at LIMIT 1`, [user.orgId, q.gstin]);
+      if (r.rows[0]) return { customer: r.rows[0] };
+    }
+    const name = (q.name ?? '').replace(/\s+/g, ' ');
+    if (name) {
+      const r = await app.db.query(
+        `SELECT ${customerCols} FROM customers c WHERE c.org_id = $1 AND lower(trim(c.name)) = lower($2) ORDER BY (c.mobile IS NULL), c.created_at LIMIT 1`,
+        [user.orgId, name],
+      );
+      if (r.rows[0]) return { customer: r.rows[0] };
+    }
+    throw notFound('Customer');
   });
 
   app.get('/customers/:id', async (req) => {
@@ -71,6 +93,9 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(req);
     const { id } = parse(z.object({ id: uuid }), req.params);
     const body = parse(z.object({ name: z.string().trim().max(120) }), req.body);
+    const cur = await app.db.query('SELECT mobile FROM customers WHERE id = $1 AND org_id = $2', [id, user.orgId]);
+    if (!cur.rows[0]) throw notFound('Customer');
+    if (!cur.rows[0].mobile && !body.name) throw badRequest('This customer has no mobile, so keep a name.');
     const { rows } = await app.db.query(`UPDATE customers c SET name = $3 WHERE c.id = $1 AND c.org_id = $2 RETURNING ${customerCols}`, [id, user.orgId, body.name]);
     if (!rows[0]) throw notFound('Customer');
     return { customer: rows[0] };

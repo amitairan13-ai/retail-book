@@ -222,7 +222,16 @@ function BusinessCard() {
   const [billHeader, setBillHeader] = useState(me?.org.billHeader ?? '');
   const [pan, setPan] = useState(me?.org.pan ?? '');
   const [bankDetails, setBankDetails] = useState(me?.org.bankDetails ?? '');
+  const [bankName, setBankName] = useState(me?.org.bankName ?? '');
+  const [bankAccount, setBankAccount] = useState(me?.org.bankAccount ?? '');
+  const [bankIfsc, setBankIfsc] = useState(me?.org.bankIfsc ?? '');
+  const [creditDays, setCreditDays] = useState(String(me?.org.creditDays ?? 0));
+  const [jurisdiction, setJurisdiction] = useState(me?.org.jurisdiction ?? '');
+  const [brandCol, setBrandCol] = useState(me?.org.showBrandColumn ?? false);
   const panBad = pan !== '' && !/^[A-Z]{5}\d{4}[A-Z]$/.test(pan);
+  const ifscBad = bankIfsc !== '' && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(bankIfsc);
+  const daysNum = Number(creditDays || '0');
+  const daysBad = !Number.isInteger(daysNum) || daysNum < 0 || daysNum > 365;
   return (
     <div className="card">
       <h2>Business</h2>
@@ -243,10 +252,36 @@ function BusinessCard() {
       <Field label="Line at the very top of the bill (optional)" value={billHeader} maxLength={80} placeholder="e.g. !! Shree Ganeshaya Namah !!" onChange={(e) => setBillHeader(e.target.value)} />
       <div className="row2">
         <Field label="PAN (optional)" value={pan} maxLength={10} placeholder="ABCDE1234F" onChange={(e) => setPan(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} error={panBad ? 'PAN is 10 characters, like ABCDE1234F' : null} />
-        <Field label="Bank details for payment (optional)" value={bankDetails} maxLength={200} placeholder="A/c 50200012345678 · HDFC Bank · HDFC0000251" onChange={(e) => setBankDetails(e.target.value)} />
+        <Field label="Jurisdiction city (optional)" value={jurisdiction} maxLength={60} placeholder="e.g. Surat" onChange={(e) => setJurisdiction(e.target.value)} hint="Prints “Subject to <city> jurisdiction.”" />
+      </div>
+      <div className="row3">
+        <Field label="Bank name" value={bankName} maxLength={80} placeholder="e.g. HDFC Bank" onChange={(e) => setBankName(e.target.value)} />
+        <Field label="Account no." value={bankAccount} maxLength={30} placeholder="50200012345678" onChange={(e) => setBankAccount(e.target.value.replace(/[^0-9A-Za-z]/g, ''))} />
+        <Field label="IFSC" value={bankIfsc} maxLength={11} placeholder="HDFC0001234" onChange={(e) => setBankIfsc(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} error={ifscBad ? 'IFSC is 11 characters, like HDFC0001234' : null} />
+      </div>
+      {bankDetails && !bankName && !bankAccount && !bankIfsc ? (
+        <Field label="Bank details (old, free text)" value={bankDetails} maxLength={200} onChange={(e) => setBankDetails(e.target.value)} hint="Fill bank name, account and IFSC above instead; this is used only while those are blank." />
+      ) : null}
+      <div className="row2">
+        <Field label="Default credit days for udhaar" inputMode="numeric" maxLength={3} value={creditDays} onChange={(e) => setCreditDays(e.target.value.replace(/\D/g, ''))} error={daysBad ? 'Use 0 to 365 days' : null} hint="Due date on udhaar bills. A buyer's own due days win." />
+        <label className="check">
+          <input type="checkbox" checked={brandCol} onChange={(e) => setBrandCol(e.target.checked)} /> Show a Brand / supplier column on the A4 bill
+        </label>
       </div>
       <Alert>{error}</Alert>
-      <Button busy={busy} disabled={panBad} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms, taxMode, billHeader, pan, bankDetails }); await refresh(); })}>
+      <Button
+        busy={busy}
+        disabled={panBad || ifscBad || daysBad}
+        onClick={() =>
+          void run(async () => {
+            await patch('/org', {
+              name, allowNegativeStock: neg, billTerms: terms, taxMode, billHeader, pan, bankDetails, bankName, bankAccount, bankIfsc,
+              creditDays: daysNum, jurisdiction, showBrandColumn: brandCol,
+            });
+            await refresh();
+          })
+        }
+      >
         Save
       </Button>
     </div>

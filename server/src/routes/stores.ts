@@ -14,6 +14,10 @@ const storeBody = z.object({
 
 const storeCols = `id, code, name, address, phone, gstin, state_code AS "stateCode", active`;
 
+export const ORG_COLS = `id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms", tax_mode AS "taxMode",
+  bill_header AS "billHeader", pan, bank_details AS "bankDetails", credit_days AS "creditDays", jurisdiction, bank_name AS "bankName",
+  bank_account AS "bankAccount", bank_ifsc AS "bankIfsc", show_brand_column AS "showBrandColumn"`;
+
 export async function storeRoutes(app: FastifyInstance): Promise<void> {
   app.get('/stores', async (req) => {
     const user = requireUser(req);
@@ -62,15 +66,31 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
           .refine((v) => v === '' || /^[A-Z]{5}\d{4}[A-Z]$/.test(v), 'PAN must be 10 characters, like ABCDE1234F')
           .optional(),
         bankDetails: z.string().trim().max(200, 'Keep bank details under 200 characters').optional(),
+        creditDays: z.number().int().min(0, 'Credit days cannot be negative').max(365, 'Credit days can be at most 365').optional(),
+        jurisdiction: z.string().trim().max(60, 'Keep the city under 60 characters').optional(),
+        bankName: z.string().trim().max(80, 'Keep the bank name under 80 characters').optional(),
+        bankAccount: z.string().trim().max(30).regex(/^[0-9A-Za-z]*$/, 'Account number can have only letters and digits').optional(),
+        bankIfsc: z
+          .string()
+          .trim()
+          .toUpperCase()
+          .refine((v) => v === '' || /^[A-Z]{4}0[A-Z0-9]{6}$/.test(v), 'IFSC is 11 characters, like HDFC0001234')
+          .optional(),
+        showBrandColumn: z.boolean().optional(),
       }),
       req.body,
     );
     const { rows } = await app.db.query(
       `UPDATE orgs SET name = COALESCE($2, name), allow_negative_stock = COALESCE($3, allow_negative_stock), bill_terms = COALESCE($4, bill_terms),
-              tax_mode = COALESCE($5, tax_mode), bill_header = COALESCE($6, bill_header), pan = COALESCE($7, pan), bank_details = COALESCE($8, bank_details)
-       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms", tax_mode AS "taxMode",
-                 bill_header AS "billHeader", pan, bank_details AS "bankDetails"`,
-      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null, body.taxMode ?? null, body.billHeader ?? null, body.pan ?? null, body.bankDetails ?? null],
+              tax_mode = COALESCE($5, tax_mode), bill_header = COALESCE($6, bill_header), pan = COALESCE($7, pan), bank_details = COALESCE($8, bank_details),
+              credit_days = COALESCE($9, credit_days), jurisdiction = COALESCE($10, jurisdiction), bank_name = COALESCE($11, bank_name),
+              bank_account = COALESCE($12, bank_account), bank_ifsc = COALESCE($13, bank_ifsc), show_brand_column = COALESCE($14, show_brand_column)
+       WHERE id = $1 RETURNING ${ORG_COLS}`,
+      [
+        user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null, body.taxMode ?? null, body.billHeader ?? null, body.pan ?? null,
+        body.bankDetails ?? null, body.creditDays ?? null, body.jurisdiction ?? null, body.bankName ?? null, body.bankAccount ?? null, body.bankIfsc ?? null,
+        body.showBrandColumn ?? null,
+      ],
     );
     return { org: rows[0] };
   });

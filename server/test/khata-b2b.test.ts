@@ -73,7 +73,7 @@ describe('udhaar / khata', () => {
     const [v] = await makeProduct(owner, storeId, [100_000], 10);
     const res = await owner.post('/api/bills', { storeId, idempotencyKey: key(), lines: [{ variantId: v!.id, qty: 1 }], payments: [{ method: 'udhaar', amountPaise: 100_000 }] });
     expect(res.statusCode).toBe(400);
-    expect(res.json().error.message).toMatch(/mobile/);
+    expect(res.json().error.message).toMatch(/customer name/);
   });
 
   it('a return can be settled against the khata, but not beyond what is owed', async () => {

@@ -7,6 +7,7 @@ import { GST_RATES_BP, computeBill, roundToRupee, splitInclusive, stateOfGstin, 
 import { financialYear, istDate, istDayStart, istRange } from '../dates.js';
 import { changeStock, orgAllowsNegative } from '../stock.js';
 import { day, gstin, mobile, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+import { GST_STATES } from '../states.js';
 import { changeKhata } from './khata.js';
 
 const idempotencyKey = z
@@ -19,7 +20,11 @@ const createBillSchema = z.object({
   idempotencyKey,
   customerId: uuid.nullable().optional(),
   // Or the customer's mobile + name: found or added in the same transaction (works for bills made offline).
-  customer: z.object({ mobile, name: z.string().trim().max(120).default('') }).nullable().optional(),
+  // Mobile is optional: udhaar needs only a name. Matched by mobile, else buyer GSTIN, else exact name.
+  customer: z
+    .object({ mobile: mobile.nullable().optional(), name: z.string().trim().max(120).default('') })
+    .nullable()
+    .optional(),
   // A bill made while the till was offline. The customer already paid the price shown on the
   // device, so the server records that rate and GST, and never refuses it for stock.
   offline: z
@@ -30,7 +35,39 @@ const createBillSchema = z.object({
     .nullable()
     .optional(),
   // B2B: the buyer's GSTIN and registered name go on the invoice (needed for their input credit).
-  buyer: z.object({ gstin, name: z.string().trim().min(1, 'Enter the buyer business name').max(160) }).nullable().optional(),
+  // The buyer's state is the place of supply: a state other than the shop's means IGST.
+  buyer: z
+    .object({
+      gstin: z.preprocess((v) => (v === '' ? null : v), gstin.nullable().optional()),
+      name: z.string().trim().max(160).default(''),
+      stateCode: z.preprocess(
+        (v) => (v === '' ? null : v),
+        z.string().refine((c) => c in GST_STATES, 'Pick the buyer state from the list').nullable().optional(),
+      ),
+      pan: z.preprocess(
+        (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
+        z.string().regex(/^([A-Z]{5}\d{4}[A-Z])?$/, 'PAN must look like ABCDE1234F').default(''),
+      ),
+      address: z.string().trim().max(300, 'Keep the address under 300 characters').default(''),
+    })
+    .nullable()
+    .optional(),
+  // Days the buyer has to pay an udhaar bill. Blank = the customer's usual days, else the shop default.
+  dueDays: z.number().int().min(0, 'Due days cannot be negative').max(365, 'Due days can be at most 365').nullable().optional(),
+  // Printed in a transport row only when filled.
+  transport: z
+    .object({
+      agent: z.string().trim().max(80).default(''),
+      agentPhone: z.string().trim().max(20).regex(/^[0-9+ -]*$/, 'Agent phone can have only digits').default(''),
+      transport: z.string().trim().max(80).default(''),
+      lrNo: z.string().trim().max(40).default(''),
+      caseNo: z.string().trim().max(40).default(''),
+      station: z.string().trim().max(60).default(''),
+      ewayBillNo: z.string().trim().regex(/^(\d{12})?$/, 'E-way bill no. is 12 digits').default(''),
+      orderNo: z.string().trim().max(40).default(''),
+    })
+    .nullable()
+    .optional(),
   lines: z
     // qty: pieces, or centimetres for items sold by the metre (2.75 m = 275). discountBp: 500 = 5%.
     .array(
@@ -105,6 +142,10 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
             b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.igst_paise AS "igstPaise", b.round_off_paise AS "roundOffPaise",
             b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice", b.sold_offline AS "soldOffline", b.device_ref AS "deviceRef",
             b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply", b.tax_mode AS "taxMode",
+            b.buyer_address AS "buyerAddress", b.buyer_pan AS "buyerPan", b.transport, b.due_days AS "dueDays",
+            to_char(b.due_date, 'YYYY-MM-DD') AS "dueDate", b.previous_balance_paise AS "previousBalancePaise",
+            o.jurisdiction, o.bank_name AS "bankName", o.bank_account AS "bankAccount", o.bank_ifsc AS "bankIfsc",
+            o.show_brand_column AS "showBrandColumn",
             json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin,
                               'stateCode', COALESCE(left(s.gstin, 2), s.state_code)) AS store,
             o.name AS "businessName", o.bill_terms AS "terms", o.bill_header AS "billHeader", o.pan, o.bank_details AS "bankDetails",
@@ -119,12 +160,14 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
   if (!rows[0]) throw notFound('Bill');
   const [lines, payments, creditNotes] = await Promise.all([
     db.query(
-      `SELECT id, line_no AS "lineNo", variant_id AS "variantId", product_name AS "productName", variant_label AS "variantLabel", hsn,
-              qty, unit_price_paise AS "unitPricePaise", gross_paise AS "grossPaise", discount_paise AS "discountPaise",
-              net_paise AS "netPaise", gst_rate_bp AS "gstRateBp", taxable_paise AS "taxablePaise",
-              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", igst_paise AS "igstPaise", returned_qty AS "returnedQty",
-              unit, discount_bp AS "discountBp"
-         FROM bill_lines WHERE bill_id = $1 ORDER BY line_no`,
+      `SELECT bl.id, bl.line_no AS "lineNo", bl.variant_id AS "variantId", bl.product_name AS "productName", bl.variant_label AS "variantLabel",
+              bl.hsn, bl.qty, bl.unit_price_paise AS "unitPricePaise", bl.gross_paise AS "grossPaise", bl.discount_paise AS "discountPaise",
+              bl.net_paise AS "netPaise", bl.gst_rate_bp AS "gstRateBp", bl.taxable_paise AS "taxablePaise",
+              bl.cgst_paise AS "cgstPaise", bl.sgst_paise AS "sgstPaise", bl.igst_paise AS "igstPaise", bl.returned_qty AS "returnedQty",
+              bl.unit, bl.discount_bp AS "discountBp", COALESCE(NULLIF(p.brand, ''), su.name, '') AS brand
+         FROM bill_lines bl JOIN variants v ON v.id = bl.variant_id JOIN products p ON p.id = v.product_id
+         LEFT JOIN suppliers su ON su.id = p.supplier_id
+        WHERE bl.bill_id = $1 ORDER BY bl.line_no`,
       [id],
     ),
     db.query(
@@ -139,6 +182,58 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
     ),
   ]);
   return { ...rows[0], lines: lines.rows, payments: payments.rows, creditNotes: creditNotes.rows };
+}
+
+interface TransportIn {
+  agent: string; agentPhone: string; transport: string; lrNo: string; caseNo: string; station: string; ewayBillNo: string; orderNo: string;
+}
+
+/** Keeps only the filled transport fields, so the bill prints a row only for what was typed. */
+export function cleanTransport(t: TransportIn | null | undefined): Partial<TransportIn> {
+  const out: Partial<TransportIn> = {};
+  if (!t) return out;
+  for (const [k, v] of Object.entries(t) as [keyof TransportIn, string][]) if (v) out[k] = v;
+  return out;
+}
+
+/** '2026-12-20' + 30 -> '2027-01-19' (calendar days, no time zone involved). */
+export function addDays(dayStr: string, days: number): string {
+  const d = new Date(`${dayStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The bill's customer: by mobile (added if new), else by GSTIN, else by exact name (case and
+ * spaces ignored), else a new name-only customer. No mobile, GSTIN or name: a walk-in, no record.
+ */
+export async function findOrAddCustomer(tx: Tx, orgId: string, c: { mobile: string | null; name: string; gstin: string | null }): Promise<string | null> {
+  const name = c.name.trim().replace(/\s+/g, ' ');
+  if (c.mobile) {
+    const r = await tx.query<{ id: string }>(
+      `INSERT INTO customers(org_id, mobile, name) VALUES ($1, $2, $3)
+       ON CONFLICT (org_id, mobile) DO UPDATE SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE customers.name END
+       RETURNING id`,
+      [orgId, c.mobile, name],
+    );
+    return r.rows[0]!.id;
+  }
+  if (!c.gstin && !name) return null;
+  // Two tills adding the same new name at once must not make two customers.
+  await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cust:${orgId}:${c.gstin ?? ''}:${name.toLowerCase()}`]);
+  if (c.gstin) {
+    const r = await tx.query<{ id: string }>('SELECT id FROM customers WHERE org_id = $1 AND gstin = $2 ORDER BY created_at LIMIT 1', [orgId, c.gstin]);
+    if (r.rows[0]) return r.rows[0].id;
+  }
+  if (name) {
+    const r = await tx.query<{ id: string }>(
+      `SELECT id FROM customers WHERE org_id = $1 AND lower(trim(name)) = lower($2) ORDER BY (mobile IS NULL), created_at LIMIT 1`,
+      [orgId, name],
+    );
+    if (r.rows[0]) return r.rows[0].id;
+  }
+  const r = await tx.query<{ id: string }>('INSERT INTO customers(org_id, mobile, name) VALUES ($1, NULL, $2) RETURNING id', [orgId, name || (c.gstin ?? '')]);
+  return r.rows[0]!.id;
 }
 
 export async function billRoutes(app: FastifyInstance): Promise<void> {
@@ -162,15 +257,22 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     let billId: string;
     try {
       billId = await withTx(app.db, async (tx) => {
-        const store = (await tx.query('SELECT s.code, s.gstin, s.state_code, o.tax_mode FROM stores s JOIN orgs o ON o.id = s.org_id WHERE s.id = $1', [storeId])).rows[0]!;
+        const store = (
+          await tx.query('SELECT s.code, s.gstin, s.state_code, o.tax_mode, o.credit_days FROM stores s JOIN orgs o ON o.id = s.org_id WHERE s.id = $1', [storeId])
+        ).rows[0]!;
         const taxMode = store.tax_mode as TaxMode;
         const registered = !!store.gstin;
         const storeState: string | null = store.gstin ? stateOfGstin(store.gstin) : store.state_code;
-        // Over the counter, the place of supply is the shop. For a B2B buyer it is the buyer's state:
-        // a different state means IGST instead of CGST + SGST.
-        const placeOfSupply = body.buyer ? stateOfGstin(body.buyer.gstin) : storeState;
-        const interState = registered && !!body.buyer && !!storeState && placeOfSupply !== storeState;
-        if (body.buyer && store.gstin && body.buyer.gstin === store.gstin) throw badRequest('The buyer GSTIN is your own store GSTIN.');
+        // Over the counter, the place of supply is the shop. With a buyer it is the buyer's state
+        // (from their GSTIN, else the state picked): a different state means IGST instead of CGST + SGST.
+        const buyer = body.buyer ?? null;
+        const buyerGstin = buyer?.gstin ?? null;
+        const buyerName = (buyer?.name || body.customer?.name || '').trim();
+        if (buyerGstin && !buyerName) throw badRequest('Enter the buyer business name for the GST bill.');
+        if (buyerGstin && !(buyerGstin.slice(0, 2) in GST_STATES)) throw badRequest('The buyer GSTIN starts with an unknown state code.');
+        const placeOfSupply = buyerGstin ? stateOfGstin(buyerGstin) : (buyer?.stateCode ?? storeState);
+        const interState = registered && !!storeState && !!placeOfSupply && placeOfSupply !== storeState;
+        if (buyerGstin && store.gstin && buyerGstin === store.gstin) throw badRequest('The buyer GSTIN is your own store GSTIN.');
 
         const variantIds = [...new Set(body.lines.map((l) => l.variantId))];
         const vres = await tx.query(
@@ -196,17 +298,23 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         if (customerId) {
           const c = await tx.query('SELECT 1 FROM customers WHERE id = $1 AND org_id = $2', [customerId, user.orgId]);
           if (!c.rowCount) throw notFound('Customer');
-        } else if (body.customer) {
-          const c = await tx.query<{ id: string }>(
-            `INSERT INTO customers(org_id, mobile, name) VALUES ($1, $2, $3)
-             ON CONFLICT (org_id, mobile) DO UPDATE SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE customers.name END
-             RETURNING id`,
-            [user.orgId, body.customer.mobile, body.customer.name],
-          );
-          customerId = c.rows[0]!.id;
+        } else {
+          customerId = await findOrAddCustomer(tx, user.orgId, {
+            mobile: body.customer?.mobile ?? null,
+            name: body.customer?.name || buyer?.name || '',
+            gstin: buyerGstin,
+          });
         }
         const udhaar = body.payments.filter((p) => p.method === 'udhaar').reduce((a, p) => a + p.amountPaise, 0);
-        if (udhaar > 0 && !customerId) throw badRequest('Udhaar needs the customer mobile number, so it can go on their khata.');
+        if (udhaar > 0 && !customerId) throw badRequest('Udhaar needs the customer name, so it can go on their khata.');
+        // What they owed before this bill (printed as previous balance); the row lock keeps it exact.
+        let previousBalance = 0;
+        let customerCreditDays: number | null = null;
+        if (customerId) {
+          const cr = await tx.query('SELECT khata_balance_paise, credit_days FROM customers WHERE id = $1 FOR UPDATE', [customerId]);
+          previousBalance = Number(cr.rows[0]!.khata_balance_paise);
+          customerCreditDays = cr.rows[0]!.credit_days;
+        }
 
         let totals;
         try {
@@ -274,16 +382,23 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           seq = await nextDocNumber(tx, storeId, 'invoice', fy);
         }
         const invoiceNo = `${store.code}/${fy}/${seq}`;
+        // Due date: only for a bill with udhaar, or when due days were typed.
+        const dueDays: number | null = body.dueDays ?? (udhaar > 0 ? (customerCreditDays ?? Number(store.credit_days)) : null);
+        const dueDate = dueDays === null ? null : addDays(istDate(now), dueDays);
+        const transport = cleanTransport(body.transport);
 
         const b = await tx.query<{ id: string }>(
           `INSERT INTO bills(org_id, store_id, invoice_no, customer_id, cashier_id, gross_paise, discount_paise, taxable_paise,
                              cgst_paise, sgst_paise, igst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at,
-                             buyer_gstin, buyer_name, place_of_supply, tax_mode, sold_offline, device_ref, synced_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id`,
+                             buyer_gstin, buyer_name, place_of_supply, tax_mode, sold_offline, device_ref, synced_at,
+                             buyer_address, buyer_pan, buyer_mobile, transport, due_days, due_date, previous_balance_paise)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+                   $24, $25, $26, $27, $28, $29, $30) RETURNING id`,
           [
             user.orgId, storeId, invoiceNo, customerId, user.id, totals.gross, totals.discount, totals.taxable,
             totals.cgst, totals.sgst, totals.igst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
-            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply, taxMode, !!offline, offline?.deviceRef ?? '', offline ? syncedAt : null,
+            buyerGstin, buyer ? buyerName : '', placeOfSupply, taxMode, !!offline, offline?.deviceRef ?? '', offline ? syncedAt : null,
+            buyer?.address ?? '', buyer?.pan ?? '', body.customer?.mobile ?? '', JSON.stringify(transport), dueDays, dueDate, previousBalance,
           ],
         );
         const id = b.rows[0]!.id;
@@ -313,11 +428,24 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           await tx.query('UPDATE credit_notes SET balance_paise = balance_paise - $2 WHERE id = $1', [noteId, amount]);
         }
         if (udhaar > 0) {
-          await changeKhata(tx, { orgId: user.orgId, customerId: customerId!, storeId, kind: 'sale', amountPaise: udhaar, billId: id, userId: user.id, note: invoiceNo });
+          await changeKhata(tx, {
+            orgId: user.orgId, customerId: customerId!, storeId, kind: 'sale', amountPaise: udhaar, billId: id, userId: user.id, note: invoiceNo, dueDate,
+          });
         }
-        // Remember a B2B buyer's GSTIN on their customer record for next time.
-        if (body.buyer && customerId) {
-          await tx.query('UPDATE customers SET gstin = $2, business_name = $3 WHERE id = $1', [customerId, body.buyer.gstin, body.buyer.name]);
+        // Remember the buyer's details on their customer record, so a known name fills them next time.
+        // Only filled fields overwrite: a blank field on one bill never wipes what we knew.
+        if (customerId && (buyer || body.dueDays != null)) {
+          await tx.query(
+            `UPDATE customers SET
+                gstin = COALESCE($2, gstin),
+                business_name = CASE WHEN $3 <> '' THEN $3 ELSE business_name END,
+                state_code = COALESCE($4, state_code),
+                pan = CASE WHEN $5 <> '' THEN $5 ELSE pan END,
+                address = CASE WHEN $6 <> '' THEN $6 ELSE address END,
+                credit_days = COALESCE($7, credit_days)
+              WHERE id = $1`,
+            [customerId, buyerGstin, buyer?.name ?? '', buyer ? placeOfSupply : null, buyer?.pan ?? '', buyer?.address ?? '', body.dueDays ?? null],
+          );
         }
 
         // Take stock out, one row per item, in a fixed order (no deadlocks between tills).
@@ -479,7 +607,8 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         if (lres.rows.length !== requested.size) throw notFound('One of the bill items');
 
         // Credit notes follow the original bill: IGST if it was an inter-state sale.
-        const interState = !!bill.buyer_gstin && !!bill.store_state && bill.place_of_supply !== bill.store_state;
+        // A return follows the original bill: IGST back if it charged IGST.
+        const interState = Number(bill.igst_paise) > 0 || (!!bill.place_of_supply && !!bill.store_state && bill.place_of_supply !== bill.store_state && !!bill.buyer_gstin);
         const out: { line: (typeof lres.rows)[number]; q: number; net: number; taxable: number; cgst: number; sgst: number; igst: number }[] = [];
         for (const line of lres.rows) {
           const q = requested.get(line.id)!;

@@ -10,7 +10,9 @@ import { requireRole } from '../auth.js';
 const own = (t: string) => `SELECT to_jsonb(x) AS r FROM ${t} x WHERE x.org_id = $1`;
 const TABLES: [string, string][] = [
   ['org', `SELECT jsonb_build_object('id', id, 'name', name, 'plan', plan, 'status', status, 'allowNegativeStock', allow_negative_stock,
-                  'billTerms', bill_terms, 'taxMode', tax_mode, 'billHeader', bill_header, 'pan', pan, 'bankDetails', bank_details, 'createdAt', created_at) AS r FROM orgs WHERE id = $1`],
+                  'billTerms', bill_terms, 'taxMode', tax_mode, 'billHeader', bill_header, 'pan', pan, 'bankDetails', bank_details,
+                  'creditDays', credit_days, 'jurisdiction', jurisdiction, 'bankName', bank_name, 'bankAccount', bank_account, 'bankIfsc', bank_ifsc,
+                  'showBrandColumn', show_brand_column, 'createdAt', created_at) AS r FROM orgs WHERE id = $1`],
   ['stores', own('stores')],
   ['users', `SELECT to_jsonb(x) - 'password_hash' AS r FROM users x WHERE x.org_id = $1`],
   ['suppliers', own('suppliers')],

@@ -9,11 +9,28 @@ import { Icon } from '../components/Icon';
 const DAY = 86_400_000;
 const daysSince = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DAY)) : null);
 
-/** Polite WhatsApp reminder with the amount, ready to send. */
-export function reminderLink(c: { mobile: string; name: string; balancePaise: number }, shopName: string): string {
+const dmy = (d: string) => d.split('-').reverse().join('/');
+
+/** Today in India as 'YYYY-MM-DD'. */
+function todayIn(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+/** Due-date chip: overdue in red, due today in amber, otherwise the date. */
+export function DueChip({ dueDate }: { dueDate?: string | null }) {
+  if (!dueDate) return null;
+  const today = todayIn();
+  const late = Math.round((Date.parse(today) - Date.parse(dueDate)) / DAY);
+  if (late > 0) return <span className="chip chip-bad">Overdue {late} {late === 1 ? 'day' : 'days'}</span>;
+  if (late === 0) return <span className="chip chip-warn">Due today</span>;
+  return <span className="muted small">Due {dmy(dueDate)}</span>;
+}
+
+/** Polite WhatsApp reminder with the amount, ready to send. Only for customers with a mobile. */
+export function reminderLink(c: { mobile: string | null; name: string; balancePaise: number; dueDate?: string | null }, shopName: string): string {
   const text = [
     `Namaste ${c.name || 'ji'},`,
-    `This is a gentle reminder from ${shopName}. ${money(c.balancePaise)} is pending on your khata.`,
+    `This is a gentle reminder from ${shopName}. ${money(c.balancePaise)} is pending on your khata${c.dueDate ? ` (due ${dmy(c.dueDate)})` : ''}.`,
     'Please pay at your convenience by cash or UPI at the shop. Thank you!',
   ].join('\n');
   return `https://wa.me/91${c.mobile}?text=${encodeURIComponent(text)}`;
@@ -70,7 +87,7 @@ export function KhataPage() {
                     <tr key={c.id}>
                       <td>
                         <Link to={`/customers/${c.id}`}>{c.name || c.businessName || c.mobile}</Link>
-                        <div className="muted small">{c.mobile}</div>
+                        <div className="muted small">{c.mobile || 'No mobile'}</div>
                       </td>
                       <td className="num">
                         <strong>{money(c.balancePaise)}</strong>
@@ -78,15 +95,18 @@ export function KhataPage() {
                       <td>
                         {c.lastUdhaarAt ? dateOnly(c.lastUdhaarAt) : '–'}
                         {days !== null ? <div className={days > 30 ? 'warn-text small' : 'muted small'}>{days === 0 ? 'today' : `${days} days`}</div> : null}
+                        <DueChip dueDate={c.dueDate} />
                       </td>
                       <td className="num">
                         <div className="row-actions">
                           <Button variant="secondary" onClick={() => setPaying(c)}>
                             Receive payment
                           </Button>
-                          <a className="btn btn-ghost" href={reminderLink(c, shop)} target="_blank" rel="noopener noreferrer" aria-label={`Send WhatsApp reminder to ${c.name || c.mobile}`}>
-                            <Icon name="whatsapp" size={18} /> Remind
-                          </a>
+                          {c.mobile ? (
+                            <a className="btn btn-ghost" href={reminderLink(c, shop)} target="_blank" rel="noopener noreferrer" aria-label={`Send WhatsApp reminder to ${c.name || c.mobile}`}>
+                              <Icon name="whatsapp" size={18} /> Remind
+                            </a>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -112,7 +132,7 @@ export function KhataPage() {
   );
 }
 
-export function ReceivePaymentModal({ customer, onClose, onDone }: { customer: { id: string; name: string; mobile: string; balancePaise: number }; onClose: () => void; onDone: (balancePaise: number) => void }) {
+export function ReceivePaymentModal({ customer, onClose, onDone }: { customer: { id: string; name: string; mobile: string | null; balancePaise: number }; onClose: () => void; onDone: (balancePaise: number) => void }) {
   const { storeId } = useSession();
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<'cash' | 'upi' | 'card'>('cash');
@@ -168,7 +188,7 @@ export function ReceivePaymentModal({ customer, onClose, onDone }: { customer: {
 const kindName: Record<string, string> = { sale: 'Udhaar on bill', payment: 'Payment received', return: 'Goods returned' };
 
 /** A customer's khata: running list of udhaar and payments. */
-export function KhataLedger({ customerId, name, mobile }: { customerId: string; name: string; mobile: string }) {
+export function KhataLedger({ customerId, name, mobile }: { customerId: string; name: string; mobile: string | null }) {
   const { me } = useSession();
   const [page, setPage] = useState(1);
   const [paying, setPaying] = useState(false);
@@ -180,15 +200,19 @@ export function KhataLedger({ customerId, name, mobile }: { customerId: string; 
   return (
     <div className="card">
       <div className="side-head">
-        <h2>Khata · owes {money(c.balancePaise)}</h2>
+        <h2>
+          Khata · owes {money(c.balancePaise)} <DueChip dueDate={c.balancePaise > 0 ? c.dueDate : null} />
+        </h2>
         {c.balancePaise > 0 ? (
           <div className="row-actions">
             <Button variant="secondary" onClick={() => setPaying(true)}>
               Receive payment
             </Button>
-            <a className="btn btn-ghost" href={reminderLink({ name, mobile, balancePaise: c.balancePaise }, me?.org.name ?? '')} target="_blank" rel="noopener noreferrer">
-              <Icon name="whatsapp" size={18} /> Remind
-            </a>
+            {mobile ? (
+              <a className="btn btn-ghost" href={reminderLink({ name, mobile, balancePaise: c.balancePaise, dueDate: c.dueDate }, me?.org.name ?? '')} target="_blank" rel="noopener noreferrer">
+                <Icon name="whatsapp" size={18} /> Remind
+              </a>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -216,6 +240,7 @@ export function KhataLedger({ customerId, name, mobile }: { customerId: string; 
                   ) : null}
                   {e.method ? <span className="muted"> · {e.method.toUpperCase()}</span> : null}
                   {e.note && !e.billId ? <div className="muted small">{e.note}</div> : null}
+                  {e.kind === 'sale' && e.dueDate ? <div className="muted small">Due {dmy(e.dueDate)}</div> : null}
                 </td>
                 <td className="num">{e.amountPaise > 0 ? money(e.amountPaise) : ''}</td>
                 <td className="num">{e.amountPaise < 0 ? money(-e.amountPaise) : ''}</td>

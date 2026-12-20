@@ -18,6 +18,8 @@ export interface KhataChange {
   note?: string;
   idempotencyKey?: string | null;
   userId: string;
+  /** When an udhaar sale is due ('YYYY-MM-DD'). */
+  dueDate?: string | null;
 }
 
 /**
@@ -40,15 +42,27 @@ export async function changeKhata(tx: Tx, c: KhataChange): Promise<number> {
     throw new AppError(409, 'more_than_owed', `This customer owes only ₹${(owed / 100).toFixed(2)} on khata.`, { balancePaise: owed });
   }
   await tx.query(
-    `INSERT INTO khata_entries(org_id, customer_id, store_id, kind, amount_paise, method, bill_id, credit_note_id, note, idempotency_key, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-    [c.orgId, c.customerId, c.storeId, c.kind, c.amountPaise, c.method ?? null, c.billId ?? null, c.creditNoteId ?? null, c.note ?? '', c.idempotencyKey ?? null, c.userId],
+    `INSERT INTO khata_entries(org_id, customer_id, store_id, kind, amount_paise, method, bill_id, credit_note_id, note, idempotency_key, created_by, due_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      c.orgId, c.customerId, c.storeId, c.kind, c.amountPaise, c.method ?? null, c.billId ?? null, c.creditNoteId ?? null, c.note ?? '',
+      c.idempotencyKey ?? null, c.userId, c.dueDate ?? null,
+    ],
   );
   return Number(rows[0].balance);
 }
 
 const entryCols = `k.id, k.kind, k.amount_paise AS "amountPaise", k.method, k.note, k.created_at AS "createdAt",
-  k.bill_id AS "billId", b.invoice_no AS "invoiceNo", s.code AS "storeCode", u.name AS "createdBy"`;
+  k.bill_id AS "billId", b.invoice_no AS "invoiceNo", s.code AS "storeCode", u.name AS "createdBy", to_char(k.due_date, 'YYYY-MM-DD') AS "dueDate"`;
+
+/**
+ * Earliest due date among the udhaar sales not yet paid off. Payments clear the oldest sales first,
+ * so the unpaid sales are the newest ones that together make up the balance.
+ */
+const dueDateSql = (c: string) => `(SELECT to_char(min(x.due_date), 'YYYY-MM-DD') FROM (
+    SELECT k.due_date, sum(k.amount_paise) OVER (ORDER BY k.created_at DESC, k.id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS newer
+      FROM khata_entries k WHERE k.customer_id = ${c}.id AND k.kind = 'sale') x
+   WHERE COALESCE(x.newer, 0) < ${c}.khata_balance_paise)`;
 
 export async function khataRoutes(app: FastifyInstance): Promise<void> {
   // Everyone who owes money, biggest first, with the shop's total outstanding.
@@ -61,6 +75,7 @@ export async function khataRoutes(app: FastifyInstance): Promise<void> {
         `SELECT c.id, c.mobile, c.name, c.business_name AS "businessName", c.khata_balance_paise AS "balancePaise",
                 (SELECT max(created_at) FROM khata_entries k WHERE k.customer_id = c.id AND k.kind = 'payment') AS "lastPaymentAt",
                 (SELECT max(created_at) FROM khata_entries k WHERE k.customer_id = c.id AND k.kind = 'sale') AS "lastUdhaarAt",
+                ${dueDateSql('c')} AS "dueDate",
                 count(*) OVER() AS total
            FROM customers c
           WHERE c.org_id = $1 AND c.khata_balance_paise > 0 AND ($2 = '%%' OR c.mobile LIKE $2 OR c.name ILIKE $2 OR c.business_name ILIKE $2)
@@ -86,7 +101,8 @@ export async function khataRoutes(app: FastifyInstance): Promise<void> {
     const { id } = parse(z.object({ id: uuid }), req.params);
     const q = parse(z.object({ page, pageSize }), req.query);
     const c = await app.db.query(
-      `SELECT id, mobile, name, business_name AS "businessName", khata_balance_paise AS "balancePaise" FROM customers WHERE id = $1 AND org_id = $2`,
+      `SELECT c.id, c.mobile, c.name, c.business_name AS "businessName", c.khata_balance_paise AS "balancePaise", ${dueDateSql('c')} AS "dueDate"
+         FROM customers c WHERE c.id = $1 AND c.org_id = $2`,
       [id, user.orgId],
     );
     if (!c.rows[0]) throw notFound('Customer');
