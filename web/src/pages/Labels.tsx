@@ -5,20 +5,19 @@ import { get, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, PageHead, useDebounced, useLoad } from '../components/ui';
 import { money, qtyText, variantLabel } from '../format';
-import { QrCode } from '../components/QrCode';
 
 type Layout = 'roll' | 'a4';
-/** What goes on the label: a 1D barcode, a QR code, or both. */
-type CodeKind = 'barcode' | 'qr' | 'both';
 
-function Barcode({ value, compact }: { value: string; compact: boolean }) {
+export function Barcode({ value, compact }: { value: string; compact: boolean }) {
   const ref = useRef<SVGSVGElement>(null);
   const [bad, setBad] = useState(false);
   useEffect(() => {
     if (!ref.current) return;
     try {
       // Code 128 set B, as the spec asks: every scanner reads it, and our barcodes are numeric.
-      JsBarcode(ref.current, value, { format: 'CODE128B', height: compact ? 28 : 36, width: compact ? 1.2 : 1.4, fontSize: compact ? 10 : 11, margin: 0, displayValue: true });
+      // The white margin is the 'quiet zone' (10+ bar widths each side). Without it most scanners
+      // cannot find where the code starts, so never set it to 0.
+      JsBarcode(ref.current, value, { format: 'CODE128B', height: compact ? 30 : 50, width: compact ? 1.4 : 2, fontSize: compact ? 11 : 14, margin: compact ? 14 : 20, background: '#ffffff', displayValue: true });
       setBad(false);
     } catch {
       setBad(true);
@@ -54,14 +53,6 @@ export function LabelsPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [picked, setPicked] = useState<Record<string, LabelItem>>({});
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem('rb.labelLayout') === 'a4' ? 'a4' : 'roll'));
-  const [kind, setKind] = useState<CodeKind>(() => {
-    const k = localStorage.getItem('rb.labelCode');
-    return k === 'qr' || k === 'both' ? k : 'barcode';
-  });
-  const chooseKind = (k: CodeKind) => {
-    localStorage.setItem('rb.labelCode', k);
-    setKind(k);
-  };
   const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
 
   const { data, error, reload } = useLoad(async (): Promise<LabelItem[]> => {
@@ -118,7 +109,7 @@ export function LabelsPage() {
   return (
     <div>
       {layout === 'roll' ? <style>{'@media print { @page { size: 50mm 25mm; margin: 0; } }'}</style> : null}
-      <PageHead title="Print labels (barcode / QR)">
+      <PageHead title="Print barcode labels">
         <Button disabled={!labels.length} onClick={() => window.print()}>
           Print {labels.length} labels
         </Button>
@@ -133,19 +124,6 @@ export function LabelsPage() {
             <button type="button" className={layout === 'a4' ? 'on' : ''} aria-pressed={layout === 'a4'} onClick={() => chooseLayout('a4')}>
               A4 sheet
             </button>
-          </div>
-          <div className="seg" role="group" aria-label="Code on the label">
-            {(
-              [
-                ['barcode', 'Barcode'],
-                ['qr', 'QR code'],
-                ['both', 'Both'],
-              ] as const
-            ).map(([k, t]) => (
-              <button key={k} type="button" className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => chooseKind(k)}>
-                {t}
-              </button>
-            ))}
           </div>
         </div>
         <Alert onRetry={reload}>{error}</Alert>
@@ -187,8 +165,7 @@ export function LabelsPage() {
         <p className="muted">
           {layout === 'roll'
             ? 'Prints one 50×25 mm label per page for thermal label printers. Set the printer paper to 50×25 mm and scale to 100%.'
-            : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}{' '}
-          QR codes hold the same number as the barcode: a phone camera or a 2D (QR) scanner reads them at billing. A basic 1D scanner reads only the barcode.
+            : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}
         </p>
       </div>
       <div className={`labels print-only-area ${layout === 'roll' ? 'labels-roll' : ''}`}>
@@ -196,14 +173,7 @@ export function LabelsPage() {
           <div className="label" key={i}>
             <div className="label-shop">{me?.org.name}</div>
             <div className="label-name">{name(v)}</div>
-            {kind === 'barcode' ? (
-              <Barcode value={v.barcode} compact={layout === 'roll'} />
-            ) : (
-              <div className="label-codes">
-                <QrCode value={v.barcode} size={layout === 'roll' ? 52 : 64} />
-                {kind === 'both' ? <Barcode value={v.barcode} compact /> : <span className="label-code-text">{v.barcode}</span>}
-              </div>
-            )}
+            <Barcode value={v.barcode} compact={layout === 'roll'} />
             <div className="label-price">
               {priceText(v)} {taxMode === 'incl' && (v.pricePaise || v.mrpPaise) ? <span className="small">(incl. of all taxes)</span> : null}
             </div>

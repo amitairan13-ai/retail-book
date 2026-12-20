@@ -649,3 +649,5 @@ td.actions .link + .link { margin-left: 0.5rem; }
 .label-codes { display: flex; align-items: center; justify-content: center; gap: 2mm; }
 .label-codes svg:not(.qr) { max-width: 60%; }
 .label-code-text { font-family: ui-monospace, monospace; font-size: 8pt; }
+.bc-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); }
+.bc-grid svg { max-width: 100%; height: auto; }
