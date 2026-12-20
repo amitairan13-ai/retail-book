@@ -5,7 +5,7 @@ import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { bpToPct, money, paiseToInput, qtyText, rate, toPaise, unitName, variantLabel, type Unit } from '../format';
 import { pctToBp } from '../../../server/src/gst';
-import { QrCode } from '../components/QrCode';
+import { Barcode } from './Labels';
 
 const GST_RATES = [0, 500, 1200, 1800, 300, 2800];
 
@@ -300,7 +300,7 @@ export function ProductDetailPage() {
       </p>
       {isNew ? (
         <Alert kind="success">
-          Item saved. Each size / colour below has its own barcode and QR code, ready to print and scan at billing.
+          Item saved. Each size / colour below has its own barcode, ready to print and scan at billing.
         </Alert>
       ) : null}
       <SizeColourGrid product={p} />
@@ -342,25 +342,24 @@ export function ProductDetailPage() {
           </tbody>
         </table>
       </div>
-      <div className={`card qr-card ${isNew ? 'qr-card-new' : ''}`} id="qr-codes">
+      <div className={`card qr-card ${isNew ? 'qr-card-new' : ''}`} id="barcodes">
         <div className="qr-card-head">
-          <h2>QR codes</h2>
+          <h2>Barcodes</h2>
           <div className="row-actions">
-            <Link className="btn btn-secondary" to={`/labels?product=${p.id}`} onClick={() => localStorage.setItem('rb.labelCode', 'qr')}>
-              Print QR labels
+            <Link className="btn btn-primary" to={`/labels?product=${p.id}`}>
+              Print barcode labels
             </Link>
           </div>
         </div>
-        <p className="muted small">Scan with the billing camera button or a 2D (QR) scanner: it adds the item just like its barcode.</p>
-        <div className="qr-grid">
+        <p className="muted small">Code 128: any USB barcode scanner or the billing camera button reads it and adds the item to the bill.</p>
+        <div className="qr-grid bc-grid">
           {p.variants
             .filter((v: any) => v.active && v.barcode)
             .map((v: any) => (
               <figure key={v.id} className="qr-tile">
-                <QrCode value={v.barcode} size={112} label={`QR code for ${p.name} ${variantLabel(v)}`} />
+                <Barcode value={v.barcode} compact={false} />
                 <figcaption>
                   <strong>{variantLabel(v) || p.name}</strong>
-                  <span className="mono small">{v.barcode}</span>
                   <span className="small">{v.pricePaise > 0 ? `${money(v.pricePaise)}${p.unit === 'm' ? ' /m' : ''}` : 'price not set'}</span>
                 </figcaption>
               </figure>
