@@ -13,6 +13,7 @@ import { StockPage } from './pages/Stock';
 import { PurchasesPage, NewPurchasePage } from './pages/Purchases';
 import { TransfersPage, NewTransferPage } from './pages/Transfers';
 import { CustomersPage, CustomerDetailPage } from './pages/Customers';
+import { KhataPage } from './pages/Khata';
 import { ReportsPage } from './pages/Reports';
 import { SettingsPage } from './pages/Settings';
 import { LabelsPage } from './pages/Labels';
@@ -27,6 +28,7 @@ const NAV: { group: string; items: { to: string; label: string; icon: string; ro
     items: [
       { to: '/billing', label: 'Billing', icon: 'billing', roles: ALL },
       { to: '/bills', label: 'Bills', icon: 'bills', roles: ALL },
+      { to: '/khata', label: 'Khata (udhaar)', icon: 'bills', roles: ALL },
       { to: '/customers', label: 'Customers', icon: 'customers', roles: ALL },
     ],
   },
@@ -173,6 +175,7 @@ export function App() {
             <Route path="/purchases/new" element={<NewPurchasePage />} />
             <Route path="/transfers" element={<TransfersPage />} />
             <Route path="/transfers/new" element={<NewTransferPage />} />
+            <Route path="/khata" element={<KhataPage />} />
             <Route path="/customers" element={<CustomersPage />} />
             <Route path="/customers/:id" element={<CustomerDetailPage />} />
             <Route path="/reports" element={<ReportsPage />} />

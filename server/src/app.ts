@@ -18,6 +18,7 @@ import { stockRoutes } from './routes/stock.js';
 import { purchaseRoutes } from './routes/purchases.js';
 import { transferRoutes } from './routes/transfers.js';
 import { customerRoutes } from './routes/customers.js';
+import { khataRoutes } from './routes/khata.js';
 import { billRoutes } from './routes/bills.js';
 import { reportRoutes } from './routes/reports.js';
 import { adminRoutes } from './routes/admin.js';
@@ -179,6 +180,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       await api.register(transferRoutes);
       await api.register(customerRoutes);
       await api.register(billRoutes);
+      await api.register(khataRoutes);
       await api.register(reportRoutes);
       await api.register(adminRoutes, { prefix: '/admin' });
     },

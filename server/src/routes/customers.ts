@@ -4,7 +4,8 @@ import { requireUser } from '../auth.js';
 import { notFound } from '../errors.js';
 import { mobile, page, pageSize, parse, uuid } from '../validate.js';
 
-const customerCols = `c.id, c.mobile, c.name, c.created_at AS "createdAt"`;
+const customerCols = `c.id, c.mobile, c.name, c.created_at AS "createdAt", c.gstin, c.business_name AS "businessName",
+  c.khata_balance_paise AS "khataBalancePaise"`;
 
 export async function customerRoutes(app: FastifyInstance): Promise<void> {
   app.get('/customers', async (req) => {
@@ -32,7 +33,8 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
     const { rows } = await app.db.query(
       `INSERT INTO customers(org_id, mobile, name) VALUES ($1, $2, $3)
        ON CONFLICT (org_id, mobile) DO UPDATE SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE customers.name END
-       RETURNING id, mobile, name, created_at AS "createdAt", (xmax = 0) AS created`,
+       RETURNING id, mobile, name, created_at AS "createdAt", gstin, business_name AS "businessName",
+                 khata_balance_paise AS "khataBalancePaise", (xmax = 0) AS created`,
       [user.orgId, body.mobile, body.name],
     );
     const { created, ...customer } = rows[0]!;

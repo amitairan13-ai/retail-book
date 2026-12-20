@@ -27,17 +27,25 @@ export interface TaxSplit {
   taxable: number;
   cgst: number;
   sgst: number;
+  igst: number;
 }
 
-/** Splits a GST-inclusive amount into taxable value + CGST + SGST that add up exactly. */
-export function splitInclusive(netPaise: number, rateBp: number): TaxSplit {
+/**
+ * Splits a GST-inclusive amount into taxable value + tax that add up exactly.
+ * Same state: CGST + SGST (half each). Other state (B2B buyer elsewhere): all of it is IGST.
+ */
+export function splitInclusive(netPaise: number, rateBp: number, interState = false): TaxSplit {
   assertPaise(netPaise);
-  if (rateBp === 0) return { taxable: netPaise, cgst: 0, sgst: 0 };
+  if (rateBp === 0) return { taxable: netPaise, cgst: 0, sgst: 0, igst: 0 };
   const taxable = Math.round((netPaise * 10_000) / (10_000 + rateBp));
   const tax = netPaise - taxable;
+  if (interState) return { taxable, cgst: 0, sgst: 0, igst: tax };
   const cgst = Math.floor(tax / 2);
-  return { taxable, cgst, sgst: tax - cgst };
+  return { taxable, cgst, sgst: tax - cgst, igst: 0 };
 }
+
+/** 2-digit GST state code of a GSTIN ("29ABCDE1234F1Z5" -> "29"). */
+export const stateOfGstin = (gstin: string) => gstin.slice(0, 2);
 
 /**
  * Shares `amount` across `weights` in proportion, in whole paise, so the parts add up
@@ -89,12 +97,13 @@ export interface BillTotals {
   taxable: number;
   cgst: number;
   sgst: number;
+  igst: number;
   roundOff: number;
   total: number;
 }
 
 /** Full bill maths: line discounts, bill discount spread across lines, GST per line, round-off. */
-export function computeBill(lines: LineInput[], billDiscountPaise: number, registered: boolean): BillTotals {
+export function computeBill(lines: LineInput[], billDiscountPaise: number, registered: boolean, interState = false): BillTotals {
   if (lines.length === 0) throw new Error('bill has no lines');
   assertPaise(billDiscountPaise);
   const afterLineDiscount = lines.map((l) => {
@@ -114,7 +123,7 @@ export function computeBill(lines: LineInput[], billDiscountPaise: number, regis
     const discount = l.lineDiscountPaise + shares[i]!;
     const net = base.gross - discount;
     const rateBp = gstRateFor(l.gstMode, l.fixedRateBp, net, l.qty, registered);
-    return { gross: base.gross, discount, net, rateBp, ...splitInclusive(net, rateBp) };
+    return { gross: base.gross, discount, net, rateBp, ...splitInclusive(net, rateBp, interState) };
   });
   const sum = (k: keyof LineResult) => out.reduce((a, l) => a + l[k], 0);
   const netTotal = sum('net');
@@ -126,7 +135,49 @@ export function computeBill(lines: LineInput[], billDiscountPaise: number, regis
     taxable: sum('taxable'),
     cgst: sum('cgst'),
     sgst: sum('sgst'),
+    igst: sum('igst'),
     roundOff,
     total,
   };
+}
+
+const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+
+function below100(n: number): string {
+  if (n < 20) return ONES[n]!;
+  const t = TENS[Math.floor(n / 10)]!;
+  return n % 10 ? `${t}-${ONES[n % 10]}` : t;
+}
+
+function below1000(n: number): string {
+  const h = Math.floor(n / 100);
+  const r = n % 100;
+  return [h ? `${ONES[h]} hundred` : '', r ? below100(r) : ''].filter(Boolean).join(' ');
+}
+
+/** Whole number in words, Indian system (thousand, lakh, crore). */
+export function numberInWords(n: number): string {
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`invalid number: ${n}`);
+  if (n === 0) return 'zero';
+  const crore = Math.floor(n / 10_000_000);
+  const lakh = Math.floor((n % 10_000_000) / 100_000);
+  const thousand = Math.floor((n % 100_000) / 1000);
+  const rest = n % 1000;
+  return [
+    crore ? `${numberInWords(crore)} crore` : '',
+    lakh ? `${below100(lakh)} lakh` : '',
+    thousand ? `${below100(thousand)} thousand` : '',
+    rest ? below1000(rest) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** "Rupees fifteen thousand two hundred ninety-three only", as printed on Indian invoices. */
+export function amountInWords(paise: number): string {
+  assertPaise(paise);
+  const rupees = Math.floor(paise / 100);
+  const p = paise % 100;
+  return `Rupees ${numberInWords(rupees)}${p ? ` and ${below100(p)} paise` : ''} only`;
 }
