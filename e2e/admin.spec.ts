@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { currentStep, totpCode } from '../server/src/admin/totp';
 import { E2E_ADMIN_SETUP_KEY } from '../playwright.config';
 
-// Admin console end to end: one-time setup with an authenticator code, find a shop,
+// Admin console end to end: one-time setup with mobile and password, find a shop,
 // suspend it (its owner is locked out), reactivate it.
 test('admin sets up the console, finds a shop and suspends it', async ({ page, browser }) => {
   const setup = await page.request.get('/api/admin/setup');
@@ -19,16 +18,12 @@ test('admin sets up the console, finds a shop and suspends it', async ({ page, b
   expect(signup.status()).toBe(201);
 
   await page.goto('/admin');
-  await page.getByRole('link', { name: 'Set up the admin account' }).click();
+  await page.getByRole('link', { name: 'Create the admin account' }).click();
   await page.getByLabel('Setup key').fill(E2E_ADMIN_SETUP_KEY);
-  await page.getByLabel('Your email').fill('founder@example.com');
-  await page.getByRole('button', { name: 'Next' }).click();
-  await expect(page.getByAltText('QR code for your authenticator app')).toBeVisible();
-  const secret = (await page.locator('.mono.break').textContent())!.trim();
   await page.getByLabel('Your name').fill('Founder');
+  await page.getByLabel('Mobile number').fill('9876543210');
   await page.getByLabel('Password', { exact: true }).fill('a-very-long-password');
   await page.getByLabel('Password again').fill('a-very-long-password');
-  await page.getByLabel('6-digit code from the app').fill(totpCode(secret, currentStep()));
   await page.getByRole('button', { name: 'Create admin account' }).click();
 
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
@@ -54,5 +49,13 @@ test('admin sets up the console, finds a shop and suspends it', async ({ page, b
   await expect(page.getByText('Database response')).toBeVisible();
   await page.getByRole('link', { name: 'Audit log' }).click();
   await expect(page.getByRole('cell', { name: 'Shop suspended' })).toBeVisible();
+
+  // Log out and back in with mobile + password.
+  await page.getByRole('button', { name: 'Log out' }).click();
+  await page.getByLabel('Mobile number').fill('9876543210');
+  await page.getByLabel('Password').fill('a-very-long-password');
+  await page.getByRole('button', { name: 'Log in' }).click();
+  // Back on the page they were on.
+  await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible();
   await shop.close();
 });

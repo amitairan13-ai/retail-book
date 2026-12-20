@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { withTx } from '../db.js';
 import { burnPasswordCheck, hashPassword, verifyPassword } from '../auth.js';
 import { AppError, conflict, notFound } from '../errors.js';
-import { name, page, parse, password, uuid } from '../validate.js';
+import { mobile, name, page, parse, uuid } from '../validate.js';
 import {
   ADMIN_COOKIE,
   ADMIN_LOCK_MINUTES,
@@ -25,12 +25,11 @@ import { isValidSecret, newTotpSecret, otpauthUrl, verifyTotp } from '../admin/t
 export const PLAN_STORE_LIMITS = { starter: 1, growth: 4, chain: 50 } as const;
 const PLANS = ['starter', 'growth', 'chain'] as const;
 
-const email = z.string().trim().toLowerCase().email('Enter a valid email address').max(254);
 /** Admin passwords are longer than shop passwords: this account can see every shop. */
 const adminPassword = z.string().min(12, 'Admin password must be at least 12 characters').max(128);
 const code = z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code from your authenticator app');
 
-const BAD_LOGIN = 'Wrong email, password or code.';
+const BAD_LOGIN = 'Wrong mobile number or password.';
 const SETUP_LOCK = 727_002;
 
 // Strict per-IP limits on the doors into the console.
@@ -76,37 +75,22 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/setup', async () => ({ setupOpen: await setupOpen() }));
 
-  app.post('/setup/start', doorLimit, async (req) => {
-    const body = parse(z.object({ setupKey: z.string().min(1).max(200), email }), req.body);
-    if (!(await setupOpen())) throw notFound('Page');
-    checkSetupKey(body.setupKey);
-    const secret = newTotpSecret();
-    const url = otpauthUrl(secret, body.email);
-    const qr = await QRCode.toDataURL(url, { margin: 1, width: 240 });
-    return { secret, otpauthUrl: url, qr };
-  });
-
-  app.post('/setup/finish', doorLimit, async (req, reply) => {
-    const body = parse(
-      z.object({ setupKey: z.string().min(1).max(200), email, name, password: adminPassword, secret: z.string().trim(), code }),
-      req.body,
-    );
+  app.post('/setup', doorLimit, async (req, reply) => {
+    const body = parse(z.object({ setupKey: z.string().min(1).max(200), name, mobile, password: adminPassword }), req.body);
     if (!setupKey) throw notFound('Page');
     checkSetupKey(body.setupKey);
-    if (!isValidSecret(body.secret)) throw new AppError(400, 'bad_request', 'Setup expired. Please start again.');
-    const step = verifyTotp(body.secret, body.code);
-    if (step === null) throw new AppError(400, 'bad_code', 'That code is wrong. Check the time on your phone and try the newest code.');
     const hash = await hashPassword(body.password);
     const adminId = await withTx(app.db, async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [SETUP_LOCK]);
       const { rows } = await tx.query('SELECT count(*)::int AS n FROM platform_admins');
       if (rows[0].n > 0) throw notFound('Page');
-      const ins = await tx.query<{ id: string }>(
-        'INSERT INTO platform_admins(email, name, password_hash, totp_secret, totp_last_step) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-        [body.email, body.name, hash, body.secret, step],
-      );
+      const ins = await tx.query<{ id: string }>('INSERT INTO platform_admins(mobile, name, password_hash) VALUES ($1, $2, $3) RETURNING id', [
+        body.mobile,
+        body.name,
+        hash,
+      ]);
       const id = ins.rows[0]!.id;
-      await audit(tx, { adminId: id, action: 'admin_created', details: { email: body.email, via: 'setup' }, ip: req.ip });
+      await audit(tx, { adminId: id, action: 'admin_created', details: { mobile: body.mobile, via: 'setup' }, ip: req.ip });
       return id;
     });
     const session = await createAdminSession(app.db, adminId, req.ip);
@@ -117,12 +101,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // ---------- Login ----------
 
   app.post('/login', doorLimit, async (req, reply) => {
-    const body = parse(z.object({ email, password: z.string().min(1).max(128), code: z.string().trim().max(10) }), req.body);
+    const body = parse(z.object({ mobile, password: z.string().min(1).max(128), code: z.string().trim().max(10).default('') }), req.body);
     const { rows } = await app.db.query(
       `SELECT id, password_hash, totp_secret, active, locked_until > now() AS locked,
               ceil(extract(epoch FROM locked_until - now()) / 60)::int AS lock_mins
-         FROM platform_admins WHERE email = $1`,
-      [body.email],
+         FROM platform_admins WHERE mobile = $1`,
+      [body.mobile],
     );
     const a = rows[0];
     if (!a || !a.active) {
@@ -133,11 +117,18 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       throw new AppError(423, 'locked', `Too many wrong tries. The console is locked for ${a.lock_mins} more minute${a.lock_mins === 1 ? '' : 's'}.`);
     }
     const passOk = await verifyPassword(body.password, a.password_hash);
-    const step = passOk ? verifyTotp(a.totp_secret, body.code) : null;
-    // Accept each code once only: the step must be newer than the last one used.
-    const accepted =
-      step !== null &&
-      ((await app.db.query('UPDATE platform_admins SET totp_last_step = $2 WHERE id = $1 AND totp_last_step < $2', [a.id, step])).rowCount ?? 0) > 0;
+    let accepted = passOk;
+    if (passOk && a.totp_secret) {
+      if (!body.code) {
+        // Right password, and this account also uses the authenticator app: ask for the code (not a failed try).
+        throw new AppError(401, 'code_required', 'Enter the 6-digit code from your authenticator app.');
+      }
+      const step = verifyTotp(a.totp_secret, body.code);
+      // Accept each code once only: the step must be newer than the last one used.
+      accepted =
+        step !== null &&
+        ((await app.db.query('UPDATE platform_admins SET totp_last_step = $2 WHERE id = $1 AND totp_last_step < $2', [a.id, step])).rowCount ?? 0) > 0;
+    }
     if (!accepted) {
       const upd = await app.db.query(
         `UPDATE platform_admins
@@ -148,7 +139,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       );
       const nowLocked = !!upd.rows[0]?.locked;
       await audit(app.db, { adminId: a.id, action: nowLocked ? 'login_locked' : 'login_failed', ip: req.ip });
-      throw new AppError(401, 'bad_credentials', BAD_LOGIN);
+      throw new AppError(401, 'bad_credentials', a.totp_secret && passOk ? 'That code is wrong. Try the newest code.' : BAD_LOGIN);
     }
     await app.db.query('UPDATE platform_admins SET failed_logins = 0, locked_until = NULL, last_login_at = now() WHERE id = $1', [a.id]);
     const session = await createAdminSession(app.db, a.id, req.ip);
@@ -165,21 +156,62 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/me', async (req) => {
     const a = requireAdmin(req);
-    return { admin: { id: a.id, email: a.email, name: a.name } };
+    const { rows } = await app.db.query('SELECT totp_secret IS NOT NULL AS has2fa FROM platform_admins WHERE id = $1', [a.id]);
+    return { admin: { id: a.id, mobile: a.mobile, name: a.name, twoFactor: !!rows[0]?.has2fa } };
   });
+
+  /** Checks the password, and the app code too if the account uses one. */
+  async function checkPasswordAndCode(adminId: string, password: string, code: string): Promise<void> {
+    const { rows } = await app.db.query('SELECT password_hash, totp_secret FROM platform_admins WHERE id = $1', [adminId]);
+    const r = rows[0]!;
+    const ok = (await verifyPassword(password, r.password_hash)) && (!r.totp_secret || verifyTotp(r.totp_secret, code) !== null);
+    if (!ok) throw new AppError(400, 'bad_credentials', r.totp_secret ? 'Current password or code is wrong.' : 'Current password is wrong.');
+  }
 
   app.post('/change-password', doorLimit, async (req) => {
     const a = requireAdmin(req);
-    const body = parse(z.object({ currentPassword: z.string().min(1).max(128), newPassword: adminPassword, code }), req.body);
-    const { rows } = await app.db.query('SELECT password_hash, totp_secret FROM platform_admins WHERE id = $1', [a.id]);
-    const ok = (await verifyPassword(body.currentPassword, rows[0]!.password_hash)) && verifyTotp(rows[0]!.totp_secret, body.code) !== null;
-    if (!ok) throw new AppError(400, 'bad_credentials', 'Current password or code is wrong.');
+    const body = parse(z.object({ currentPassword: z.string().min(1).max(128), newPassword: adminPassword, code: z.string().trim().max(10).default('') }), req.body);
+    await checkPasswordAndCode(a.id, body.currentPassword, body.code);
     const hash = await hashPassword(body.newPassword);
     await withTx(app.db, async (tx) => {
       await tx.query('UPDATE platform_admins SET password_hash = $1 WHERE id = $2', [hash, a.id]);
       await tx.query('DELETE FROM admin_sessions WHERE admin_id = $1 AND id <> $2', [a.id, a.sessionId]);
       await audit(tx, { adminId: a.id, action: 'admin_password_changed', ip: req.ip });
     });
+    return { ok: true };
+  });
+
+  // ---------- Optional extra security: authenticator app ----------
+
+  app.post('/2fa/start', doorLimit, async (req) => {
+    const a = requireAdmin(req);
+    const body = parse(z.object({ password: z.string().min(1).max(128) }), req.body);
+    const { rows } = await app.db.query('SELECT password_hash, totp_secret FROM platform_admins WHERE id = $1', [a.id]);
+    if (rows[0]!.totp_secret) throw conflict('The authenticator app is already turned on.');
+    if (!(await verifyPassword(body.password, rows[0]!.password_hash))) throw new AppError(400, 'bad_credentials', 'Password is wrong.');
+    const secret = newTotpSecret();
+    const url = otpauthUrl(secret, a.mobile ?? a.name);
+    return { secret, otpauthUrl: url, qr: await QRCode.toDataURL(url, { margin: 1, width: 240 }) };
+  });
+
+  app.post('/2fa/enable', doorLimit, async (req) => {
+    const a = requireAdmin(req);
+    const body = parse(z.object({ secret: z.string().trim(), code }), req.body);
+    if (!isValidSecret(body.secret)) throw new AppError(400, 'bad_request', 'Please start again.');
+    const step = verifyTotp(body.secret, body.code);
+    if (step === null) throw new AppError(400, 'bad_code', 'That code is wrong. Check the time on your phone and try the newest code.');
+    const upd = await app.db.query('UPDATE platform_admins SET totp_secret = $2, totp_last_step = $3 WHERE id = $1 AND totp_secret IS NULL', [a.id, body.secret, step]);
+    if (!upd.rowCount) throw conflict('The authenticator app is already turned on.');
+    await audit(app.db, { adminId: a.id, action: 'admin_2fa_on', ip: req.ip });
+    return { ok: true };
+  });
+
+  app.post('/2fa/disable', doorLimit, async (req) => {
+    const a = requireAdmin(req);
+    const body = parse(z.object({ password: z.string().min(1).max(128), code }), req.body);
+    await checkPasswordAndCode(a.id, body.password, body.code);
+    await app.db.query('UPDATE platform_admins SET totp_secret = NULL, totp_last_step = 0 WHERE id = $1', [a.id]);
+    await audit(app.db, { adminId: a.id, action: 'admin_2fa_off', ip: req.ip });
     return { ok: true };
   });
 
@@ -336,7 +368,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         [id],
       ),
       app.db.query(
-        `SELECT l.id, l.action, l.details, l.created_at AS "createdAt", a.email AS "adminEmail"
+        `SELECT l.id, l.action, l.details, l.created_at AS "createdAt", coalesce(a.name || ' · ' || a.mobile, a.email) AS "adminName"
            FROM admin_audit_log l LEFT JOIN platform_admins a ON a.id = l.admin_id
           WHERE l.org_id = $1 ORDER BY l.created_at DESC, l.id DESC LIMIT 50`,
         [id],
@@ -477,7 +509,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     requireAdmin(req);
     const q = parse(z.object({ page, pageSize: z.coerce.number().int().min(1).max(100).default(50) }), req.query);
     const { rows } = await app.db.query(
-      `SELECT l.id, l.action, l.details, l.ip, l.created_at AS "createdAt", a.email AS "adminEmail",
+      `SELECT l.id, l.action, l.details, l.ip, l.created_at AS "createdAt", coalesce(a.name || ' · ' || a.mobile, a.email) AS "adminName",
               l.org_id AS "orgId", o.name AS "orgName", count(*) OVER ()::int AS total
          FROM admin_audit_log l
          LEFT JOIN platform_admins a ON a.id = l.admin_id
