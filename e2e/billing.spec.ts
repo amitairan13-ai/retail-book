@@ -149,3 +149,71 @@ test('phone: bottom tabs, card cart and pay bar @phone', async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   expect(overflow).toBe(false);
 });
+
+test('fabric by the metre, % discount and udhaar on khata, then collect it', async ({ page }) => {
+  page.on('dialog', (d) => void d.accept());
+  await signup(page);
+  await go(page, 'Products');
+  await page.getByRole('link', { name: 'Add product' }).click();
+  await page.getByLabel('Product name').fill('Cambric cotton');
+  await page.getByLabel('HSN code').fill('5208');
+  await page.getByLabel("How it's sold").selectOption('m');
+  await page.getByLabel('Sizes (comma separated)').fill('');
+  await page.getByLabel('MRP ₹ per metre').fill('180');
+  await page.getByRole('button', { name: 'Make sizes and colours' }).click();
+  await page.getByRole('button', { name: 'Save product' }).click();
+  await expect(page.getByRole('heading', { name: 'Cambric cotton' })).toBeVisible();
+  const barcode = (await page.locator('td.mono').first().textContent())!.trim();
+  await go(page, 'Purchases');
+  await page.getByRole('link', { name: 'Receive goods' }).click();
+  await page.getByLabel('Find item').fill(barcode);
+  await page.getByLabel('Find item').press('Enter');
+  await page.getByLabel('Quantity').fill('60');
+  await page.getByLabel('Cost').fill('95');
+  await expect(page.getByText('Total cost: ₹5,700.00')).toBeVisible();
+  await page.getByRole('button', { name: 'Add to stock' }).click();
+  await expect(page.getByRole('heading', { name: 'Purchases' })).toBeVisible();
+
+  await go(page, 'Billing');
+  const scan = page.getByPlaceholder(/Scan barcode/);
+  await scan.fill(barcode);
+  await scan.press('Enter');
+  await page.getByLabel('Metres', { exact: true }).fill('2.75');
+  await page.getByLabel('Metres', { exact: true }).press('Enter');
+  await expect(page.getByLabel('Metres of Cambric cotton')).toHaveValue('2.75');
+  await expect(page.locator('.totals .grand').last()).toHaveText('₹495.00');
+  await page.getByLabel('Discount % on Cambric cotton').fill('10');
+  await page.getByLabel('Mobile', { exact: true }).click(); // blur: above max discount asks first
+  // (the confirm dialog is accepted by the handler below)
+  await expect(page.locator('.totals .grand').last()).toHaveText('₹446.00');
+
+  await page.getByLabel('Mobile', { exact: true }).fill('9123456700');
+  await page.getByLabel('Name', { exact: true }).fill('Ramesh');
+  await page.getByLabel('Cash').fill('200');
+  await page.getByRole('button', { name: 'Rest on khata' }).click();
+  await expect(page.getByText('Payment matches the bill.')).toBeVisible();
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  await expect(page.getByText(/Sale complete/)).toBeVisible();
+  await expect(page.getByText('Udhaar (on khata) ₹246.00')).toBeVisible();
+
+  await go(page, 'Khata (udhaar)');
+  await expect(page.locator('.stat').filter({ hasText: 'Total to collect' })).toContainText('₹246');
+  await page.getByRole('button', { name: 'Receive payment' }).click();
+  await page.getByLabel('Amount received ₹').fill('246');
+  await page.getByRole('button', { name: 'Save payment' }).click();
+  await expect(page.getByText(/Nobody owes you anything/)).toBeVisible();
+});
+
+test('hold a bill, serve the next customer, resume it', async ({ page }) => {
+  await signup(page);
+  const barcode = await addProductWithStock(page, 'Dupatta', '600', '3');
+  await go(page, 'Billing');
+  const scan = page.getByPlaceholder(/Scan barcode/);
+  await scan.fill(barcode);
+  await scan.press('Enter');
+  await page.getByRole('button', { name: 'Hold bill' }).click();
+  await expect(page.getByText('Scan an item to start a bill')).toBeVisible();
+  await page.getByRole('button', { name: 'Bills on hold (1)' }).click();
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await expect(page.getByLabel('Quantity of Dupatta')).toHaveValue('1');
+});

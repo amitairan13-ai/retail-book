@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { TaxModeChooser } from '../components/TaxMode';
 import { get, patch, post } from '../api';
 import { useSession, type Store } from '../session';
 import { Alert, Button, Field, Loading, Modal, PageHead, Select, useAction, useLoad } from '../components/ui';
@@ -214,6 +215,7 @@ function BusinessCard() {
   const [name, setName] = useState(me?.org.name ?? '');
   const [neg, setNeg] = useState(me?.org.allowNegativeStock ?? false);
   const [terms, setTerms] = useState(me?.org.billTerms ?? '');
+  const [taxMode, setTaxMode] = useState<'incl' | 'excl'>(me?.org.taxMode === 'excl' ? 'excl' : 'incl');
   return (
     <div className="card">
       <h2>Business</h2>
@@ -222,12 +224,15 @@ function BusinessCard() {
         <input type="checkbox" checked={neg} onChange={(e) => setNeg(e.target.checked)} /> Allow billing items the system shows as out of stock
       </label>
       <p className="muted small">Leave this off for accurate stock. Turn it on only if stock entry is not complete yet.</p>
+      <h3>How GST shows on your bills</h3>
+      <p className="muted small">GST rate for each item comes from its supplier (you can change it on the item). This only changes how prices are shown and added up.</p>
+      <TaxModeChooser value={taxMode} onChange={setTaxMode} />
       <div className="field">
         <label htmlFor="bill-terms">Terms printed at the bottom of every bill</label>
         <textarea id="bill-terms" rows={3} maxLength={600} value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="e.g. Exchange within 7 days with this bill and tags intact. No exchange on cut fabric or sale items." />
       </div>
       <Alert>{error}</Alert>
-      <Button busy={busy} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms }); await refresh(); })}>
+      <Button busy={busy} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms, taxMode }); await refresh(); })}>
         Save
       </Button>
     </div>

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { withTx, type Queryable, type Tx } from '../db.js';
 import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
 import { AppError, badRequest, conflict, notFound } from '../errors.js';
-import { computeBill, roundToRupee, splitInclusive, stateOfGstin, type GstMode } from '../gst.js';
+import { computeBill, roundToRupee, splitInclusive, stateOfGstin, type TaxMode, type Unit } from '../gst.js';
 import { financialYear, istRange } from '../dates.js';
 import { changeStock, orgAllowsNegative } from '../stock.js';
 import { day, gstin, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
@@ -21,10 +21,11 @@ const createBillSchema = z.object({
   // B2B: the buyer's GSTIN and registered name go on the invoice (needed for their input credit).
   buyer: z.object({ gstin, name: z.string().trim().min(1, 'Enter the buyer business name').max(160) }).nullable().optional(),
   lines: z
-    .array(z.object({ variantId: uuid, qty, discountPaise: paise.default(0) }))
+    // qty: pieces, or centimetres for items sold by the metre (2.75 m = 275). discountBp: 500 = 5%.
+    .array(z.object({ variantId: uuid, qty, discountBp: z.number().int().min(0).max(10_000, 'Discount cannot be more than 100%').default(0) }))
     .min(1, 'Add at least one item')
     .max(300, 'A bill can have at most 300 lines'),
-  billDiscountPaise: paise.default(0),
+  billDiscountPaise: z.literal(0, { message: 'Give the discount as a % on each item.' }).default(0),
   payments: z
     .array(
       z.object({
@@ -65,7 +66,7 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
             b.gross_paise AS "grossPaise", b.discount_paise AS "discountPaise", b.taxable_paise AS "taxablePaise",
             b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.igst_paise AS "igstPaise", b.round_off_paise AS "roundOffPaise",
             b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice",
-            b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply",
+            b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply", b.tax_mode AS "taxMode",
             json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin,
                               'stateCode', COALESCE(left(s.gstin, 2), s.state_code)) AS store,
             o.name AS "businessName", o.bill_terms AS "terms",
@@ -83,7 +84,8 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
       `SELECT id, line_no AS "lineNo", variant_id AS "variantId", product_name AS "productName", variant_label AS "variantLabel", hsn,
               qty, unit_price_paise AS "unitPricePaise", gross_paise AS "grossPaise", discount_paise AS "discountPaise",
               net_paise AS "netPaise", gst_rate_bp AS "gstRateBp", taxable_paise AS "taxablePaise",
-              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", igst_paise AS "igstPaise", returned_qty AS "returnedQty"
+              cgst_paise AS "cgstPaise", sgst_paise AS "sgstPaise", igst_paise AS "igstPaise", returned_qty AS "returnedQty",
+              unit, discount_bp AS "discountBp"
          FROM bill_lines WHERE bill_id = $1 ORDER BY line_no`,
       [id],
     ),
@@ -114,7 +116,8 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     let billId: string;
     try {
       billId = await withTx(app.db, async (tx) => {
-        const store = (await tx.query('SELECT code, gstin, state_code FROM stores WHERE id = $1', [storeId])).rows[0]!;
+        const store = (await tx.query('SELECT s.code, s.gstin, s.state_code, o.tax_mode FROM stores s JOIN orgs o ON o.id = s.org_id WHERE s.id = $1', [storeId])).rows[0]!;
+        const taxMode = store.tax_mode as TaxMode;
         const registered = !!store.gstin;
         const storeState: string | null = store.gstin ? stateOfGstin(store.gstin) : store.state_code;
         // Over the counter, the place of supply is the shop. For a B2B buyer it is the buyer's state:
@@ -125,7 +128,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
 
         const variantIds = [...new Set(body.lines.map((l) => l.variantId))];
         const vres = await tx.query(
-          `SELECT v.id, v.size, v.colour, v.price_paise, v.active AS v_active, p.name, p.hsn, p.gst_mode, p.gst_rate_bp, p.active AS p_active
+          `SELECT v.id, v.size, v.colour, v.price_paise, v.active AS v_active, p.name, p.hsn, p.gst_rate_bp, p.unit, p.active AS p_active
              FROM variants v JOIN products p ON p.id = v.product_id
             WHERE v.org_id = $1 AND v.id = ANY($2)`,
           [user.orgId, variantIds],
@@ -135,6 +138,11 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           const v = byId.get(id);
           if (!v) throw notFound('One of the items');
           if (!v.v_active || !v.p_active) throw badRequest(`"${v.name}" is switched off and cannot be sold.`);
+          if (v.price_paise <= 0) throw badRequest(`Set a selling price for "${v.name}" first.`);
+        }
+        for (const l of body.lines) {
+          const v = byId.get(l.variantId)!;
+          if (v.unit === 'm' && l.qty < 1) throw badRequest(`Enter the metres of "${v.name}".`);
         }
 
         if (body.customerId) {
@@ -149,11 +157,9 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           totals = computeBill(
             body.lines.map((l) => {
               const v = byId.get(l.variantId)!;
-              return { qty: l.qty, unitPricePaise: v.price_paise, lineDiscountPaise: l.discountPaise, gstMode: v.gst_mode as GstMode, fixedRateBp: v.gst_rate_bp };
+              return { qty: l.qty, unit: v.unit as Unit, ratePaise: v.price_paise, discountBp: l.discountBp, gstRateBp: v.gst_rate_bp };
             }),
-            body.billDiscountPaise,
-            registered,
-            interState,
+            { registered, interState, taxMode },
           );
         } catch (err) {
           throw badRequest((err as Error).message);
@@ -195,12 +201,12 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         const b = await tx.query<{ id: string }>(
           `INSERT INTO bills(org_id, store_id, invoice_no, customer_id, cashier_id, gross_paise, discount_paise, taxable_paise,
                              cgst_paise, sgst_paise, igst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at,
-                             buyer_gstin, buyer_name, place_of_supply)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+                             buyer_gstin, buyer_name, place_of_supply, tax_mode)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING id`,
           [
             user.orgId, storeId, invoiceNo, body.customerId ?? null, user.id, totals.gross, totals.discount, totals.taxable,
             totals.cgst, totals.sgst, totals.igst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
-            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply,
+            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply, taxMode,
           ],
         );
         const id = b.rows[0]!.id;
@@ -212,9 +218,12 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           const label = [v.size, v.colour].filter(Boolean).join(' / ');
           await tx.query(
             `INSERT INTO bill_lines(bill_id, line_no, variant_id, product_name, variant_label, hsn, qty, unit_price_paise, gross_paise,
-                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-            [id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst],
+                                    discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, unit, discount_bp, tax_mode)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+            [
+              id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst,
+              v.unit, l.discountBp, taxMode,
+            ],
           );
         }
 

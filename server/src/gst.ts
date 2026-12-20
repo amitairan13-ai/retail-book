@@ -1,26 +1,22 @@
 // Pure money and GST maths. No database, so it is easy to test exhaustively.
 // All amounts are whole paise. Selling prices are GST-inclusive, as on Indian MRP tags.
 
-/** Apparel slab (GST 2.0, from 22 Sep 2025): 5% when the value per piece is up to Rs 2,500, else 18%. */
-export const APPAREL_THRESHOLD_TAXABLE_PAISE = 250_000;
-export const APPAREL_LOW_RATE_BP = 500;
-export const APPAREL_HIGH_RATE_BP = 1800;
+export type Unit = 'pc' | 'm';
+/** Quantities are whole numbers: pieces for 'pc', centimetres for 'm' (2.75 m = 275). Never floats. */
+export const UNIT_DIVISOR: Record<Unit, number> = { pc: 1, m: 100 };
+/** 'incl': the tag price includes GST. 'excl': GST is added on top of the net amount, at the bottom of the bill. */
+export type TaxMode = 'incl' | 'excl';
+export const GST_RATES_BP = [0, 300, 500, 1200, 1800, 2800, 4000] as const;
 
-export type GstMode = 'apparel' | 'fixed';
-
-/**
- * Rate for one line in basis points (500 = 5%).
- * For apparel the slab depends on the taxable value of one piece after discount.
- * We test the 5% slab: if the price excluding 5% GST is <= Rs 2,500 the piece is in
- * the 5% slab (i.e. GST-inclusive price per piece <= Rs 2,625). Otherwise 18%.
- */
-export function gstRateFor(mode: GstMode, fixedRateBp: number | null, netPaise: number, qty: number, registered: boolean): number {
-  if (!registered) return 0;
-  if (mode === 'fixed') return fixedRateBp ?? 0;
-  if (qty <= 0) throw new Error('qty must be positive');
-  const perPiece = netPaise / qty;
-  const taxableAtLow = (perPiece * 10_000) / (10_000 + APPAREL_LOW_RATE_BP);
-  return taxableAtLow <= APPAREL_THRESHOLD_TAXABLE_PAISE ? APPAREL_LOW_RATE_BP : APPAREL_HIGH_RATE_BP;
+/** round(a * b / c) for non-negative integers, exact even when a * b is far beyond 2^53 (half rounds up). */
+export function mulDivRound(a: number, b: number, c: number): number {
+  if (c <= 0) throw new Error('divide by zero');
+  const n = BigInt(a) * BigInt(b);
+  const d = BigInt(c);
+  const q = (n * 2n + d) / (d * 2n);
+  const out = Number(q);
+  if (!Number.isSafeInteger(out)) throw new Error('amount too large');
+  return out;
 }
 
 export interface TaxSplit {
@@ -76,69 +72,136 @@ export function assertPaise(n: number): void {
 }
 
 export interface LineInput {
+  /** Pieces, or centimetres for metre items. */
   qty: number;
-  unitPricePaise: number;
-  lineDiscountPaise: number;
-  gstMode: GstMode;
-  fixedRateBp: number | null;
+  unit: Unit;
+  /** Per piece, or per metre. Includes GST in 'incl' mode, excludes it in 'excl' mode. */
+  ratePaise: number;
+  /** Line discount in basis points: 500 = 5%. */
+  discountBp: number;
+  gstRateBp: number;
 }
 
 export interface LineResult extends TaxSplit {
+  /** qty x rate, before discount. */
   gross: number;
   discount: number;
+  /** After discount. 'incl': includes GST. 'excl': before GST. */
+  amount: number;
+  /** What the customer pays for this line: amount, plus GST in 'excl' mode. */
   net: number;
   rateBp: number;
+}
+
+export interface BillOptions {
+  /** Store has a GSTIN. Unregistered stores issue bills of supply with no GST. */
+  registered: boolean;
+  /** B2B buyer in another state: IGST instead of CGST + SGST. */
+  interState?: boolean;
+  taxMode?: TaxMode;
 }
 
 export interface BillTotals {
   lines: LineResult[];
   gross: number;
   discount: number;
+  /** Sum of line amounts after discount (what the billing screen calls Net in 'excl' mode). */
+  amount: number;
   taxable: number;
   cgst: number;
   sgst: number;
   igst: number;
+  /** Total GST. Added on top only in 'excl' mode; included in the prices in 'incl' mode. */
+  gst: number;
   roundOff: number;
   total: number;
+  taxMode: TaxMode;
 }
 
-/** Full bill maths: line discounts, bill discount spread across lines, GST per line, round-off. */
-export function computeBill(lines: LineInput[], billDiscountPaise: number, registered: boolean, interState = false): BillTotals {
-  if (lines.length === 0) throw new Error('bill has no lines');
-  assertPaise(billDiscountPaise);
-  const afterLineDiscount = lines.map((l) => {
-    if (!Number.isInteger(l.qty) || l.qty <= 0) throw new Error('qty must be a positive whole number');
-    assertPaise(l.unitPricePaise);
-    assertPaise(l.lineDiscountPaise);
-    const gross = l.unitPricePaise * l.qty;
-    if (l.lineDiscountPaise > gross) throw new Error('line discount is more than the line amount');
-    return { gross, net: gross - l.lineDiscountPaise };
-  });
-  const subtotal = afterLineDiscount.reduce((a, l) => a + l.net, 0);
-  if (billDiscountPaise > subtotal) throw new Error('bill discount is more than the bill amount');
-  const shares = billDiscountPaise > 0 ? allocate(billDiscountPaise, afterLineDiscount.map((l) => l.net)) : lines.map(() => 0);
+/** One line, per the shop's rules: amount = qty x rate x (1 - discount%), rounded once. */
+export function computeLine(l: LineInput, opts: BillOptions): LineResult {
+  if (!Number.isSafeInteger(l.qty) || l.qty <= 0) throw new Error('quantity must be more than zero');
+  if (l.unit !== 'pc' && l.unit !== 'm') throw new Error('unknown unit');
+  assertPaise(l.ratePaise);
+  if (!Number.isInteger(l.discountBp) || l.discountBp < 0 || l.discountBp > 10_000) throw new Error('discount must be between 0% and 100%');
+  if (!Number.isInteger(l.gstRateBp) || l.gstRateBp < 0 || l.gstRateBp > 10_000) throw new Error('invalid GST rate');
+  const div = UNIT_DIVISOR[l.unit];
+  const gross = mulDivRound(l.qty, l.ratePaise, div);
+  const amount = mulDivRound(l.qty * (10_000 - l.discountBp), l.ratePaise, div * 10_000);
+  const rateBp = opts.registered ? l.gstRateBp : 0;
+  const mode = opts.taxMode ?? 'incl';
+  let split: TaxSplit;
+  let net: number;
+  if (mode === 'incl') {
+    split = splitInclusive(amount, rateBp, opts.interState);
+    net = amount;
+  } else {
+    const tax = mulDivRound(amount, rateBp, 10_000);
+    split = splitTax(amount, tax, opts.interState);
+    net = amount + tax;
+  }
+  return { gross, discount: gross - amount, amount, net, rateBp, ...split };
+}
 
-  const out: LineResult[] = lines.map((l, i) => {
-    const base = afterLineDiscount[i]!;
-    const discount = l.lineDiscountPaise + shares[i]!;
-    const net = base.gross - discount;
-    const rateBp = gstRateFor(l.gstMode, l.fixedRateBp, net, l.qty, registered);
-    return { gross: base.gross, discount, net, rateBp, ...splitInclusive(net, rateBp, interState) };
-  });
-  const sum = (k: keyof LineResult) => out.reduce((a, l) => a + l[k], 0);
-  const netTotal = sum('net');
-  const { total, roundOff } = roundToRupee(netTotal);
+function splitTax(taxable: number, tax: number, interState = false): TaxSplit {
+  if (interState) return { taxable, cgst: 0, sgst: 0, igst: tax };
+  const cgst = Math.floor(tax / 2);
+  return { taxable, cgst, sgst: tax - cgst, igst: 0 };
+}
+
+/**
+ * The printed GST summary splits each rate's tax as CGST = floor(tax / 2), SGST = the rest.
+ * Lines are split one by one, so a rate group can be a paisa short on CGST: move that paisa from
+ * SGST to CGST on odd-tax lines. Each line's total tax never changes, so every line still adds up.
+ */
+function balanceCgstByRate(lines: LineResult[]): void {
+  const byRate = new Map<number, LineResult[]>();
+  for (const l of lines) if (l.igst === 0) byRate.set(l.rateBp, [...(byRate.get(l.rateBp) ?? []), l]);
+  for (const group of byRate.values()) {
+    const tax = group.reduce((a, l) => a + l.cgst + l.sgst, 0);
+    let short = Math.floor(tax / 2) - group.reduce((a, l) => a + l.cgst, 0);
+    for (const l of group) {
+      if (short <= 0) break;
+      if (l.sgst > l.cgst) {
+        l.cgst += 1;
+        l.sgst -= 1;
+        short -= 1;
+      }
+    }
+  }
+}
+
+/** Full bill: each line, then the total rounded to the nearest rupee. */
+export function computeBill(lines: LineInput[], opts: BillOptions): BillTotals {
+  if (lines.length === 0) throw new Error('bill has no lines');
+  const out = lines.map((l) => computeLine(l, opts));
+  balanceCgstByRate(out);
+  const sum = (k: 'gross' | 'discount' | 'amount' | 'net' | 'taxable' | 'cgst' | 'sgst' | 'igst') => out.reduce((a, l) => a + l[k], 0);
+  const { total, roundOff } = roundToRupee(sum('net'));
   return {
     lines: out,
     gross: sum('gross'),
     discount: sum('discount'),
+    amount: sum('amount'),
     taxable: sum('taxable'),
     cgst: sum('cgst'),
     sgst: sum('sgst'),
     igst: sum('igst'),
+    gst: sum('cgst') + sum('sgst') + sum('igst'),
     roundOff,
     total,
+    taxMode: opts.taxMode ?? 'incl',
   };
+}
+
+/** "5.5" or "5" (percent as typed) -> basis points. null if invalid or outside 0..100. */
+export function pctToBp(input: string): number | null {
+  const s = input.replace(/[%\s]/g, '');
+  if (s === '') return 0;
+  if (!/^\d{1,3}(\.\d{0,2})?$/.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const bp = Number(w) * 100 + Number((f + '00').slice(0, 2));
+  return bp <= 10_000 ? bp : null;
 }
 
 const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];

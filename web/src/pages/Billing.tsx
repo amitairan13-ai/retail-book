@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { ApiError, get, newKey, post, qs } from '../api';
 import { useSession, useStore } from '../session';
 import { Alert, Button, Modal, errorText, useAction, useDebounced } from '../components/ui';
-import { methodName, money, paiseToInput, rate, toPaise, variantLabel } from '../format';
-import { computeBill, type BillTotals, type GstMode } from '../../../server/src/gst';
+import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNumber, qtyText, rate, toPaise, variantLabel, type Unit } from '../format';
+import { computeBill, pctToBp, type BillTotals } from '../../../server/src/gst';
 import { Icon } from '../components/Icon';
 import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
 
@@ -16,10 +16,14 @@ interface CartItem {
   sku: string;
   pricePaise: number;
   stock: number;
-  gstMode: GstMode;
-  gstRateBp: number | null;
+  hsn: string;
+  unit: Unit;
+  gstRateBp: number;
+  maxDiscountBp: number;
+  /** Pieces, or centimetres for metre items. */
   qty: number;
-  discount: string; // rupees as typed
+  /** Discount % as typed; starts at the item's max discount. */
+  discount: string;
 }
 
 interface Cart {
@@ -44,7 +48,9 @@ const MAX_HELD = 10;
 function normaliseCart(raw: any): Cart {
   const base = emptyCart();
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return base;
-  return { ...base, ...raw, pay: { ...emptyPay, ...(raw.pay ?? {}) } };
+  // Carts saved by the older app (rupee discounts, no unit) are dropped rather than billed wrongly.
+  const items = raw.items.filter((i: any) => i && typeof i.qty === 'number' && (i.unit === 'pc' || i.unit === 'm') && typeof i.gstRateBp === 'number');
+  return { ...base, ...raw, items, billDiscount: '', pay: { ...emptyPay, ...(raw.pay ?? {}) } };
 }
 
 /** Bills put on hold stay on this device (per store) until resumed, even after a reload. */
@@ -105,7 +111,7 @@ function useSavedCart(storeId: string | null) {
 }
 
 export function BillingPage() {
-  const { storeId } = useSession();
+  const { storeId, me } = useSession();
   const store = useStore();
   const navigate = useNavigate();
   const [cart, setCart] = useSavedCart(storeId);
@@ -115,6 +121,9 @@ export function BillingPage() {
   const [results, setResults] = useState<any[]>([]);
   const [customer, setCustomer] = useState<{ id: string; name: string; khataBalancePaise: number } | null | 'new'>(null);
   const [held, setHeld] = useHeldCarts(storeId);
+  const [metreFor, setMetreFor] = useState<any | null>(null);
+  const [metres, setMetres] = useState('');
+  const [cashGiven, setCashGiven] = useState('');
   const [showHeld, setShowHeld] = useState(false);
   const printAfterRef = useRef(false);
   const [camera, setCamera] = useState(false);
@@ -192,22 +201,34 @@ export function BillingPage() {
     };
   }, [cart.mobile, setCart]);
 
-  const addVariant = (v: any) => {
+  /** Adds pieces (+1 each scan) or, for fabric, the metres typed in the popup (in centimetres). */
+  const addVariant = (v: any, qtyToAdd = 1) => {
+    if (!(v.pricePaise > 0)) {
+      setScanError(`${v.productName}: set a selling price first (Products page).`);
+      return;
+    }
+    if (v.unit === 'm' && qtyToAdd === 1) {
+      // Fabric is never billed by the piece: ask how many metres.
+      setMetreFor(v);
+      return;
+    }
     setCart((c) => {
       const existing = c.items.find((i) => i.variantId === v.id);
-      if (existing) return { ...c, items: c.items.map((i) => (i.variantId === v.id ? { ...i, qty: i.qty + 1 } : i)) };
+      if (existing) return { ...c, items: c.items.map((i) => (i.variantId === v.id ? { ...i, qty: Math.min(i.qty + qtyToAdd, 100_000) } : i)) };
       const item: CartItem = {
         variantId: v.id,
         productName: v.productName,
         size: v.size,
         colour: v.colour,
         sku: v.sku,
+        hsn: v.hsn ?? '',
         pricePaise: v.pricePaise,
-        stock: v.stock,
-        gstMode: v.gstMode,
+        stock: Number(v.stock),
+        unit: v.unit === 'm' ? 'm' : 'pc',
         gstRateBp: v.gstRateBp,
-        qty: 1,
-        discount: '',
+        maxDiscountBp: v.maxDiscountBp ?? 0,
+        qty: qtyToAdd,
+        discount: v.maxDiscountBp ? bpToPct(v.maxDiscountBp) : '',
       };
       return { ...c, items: [...c.items, item] };
     });
@@ -243,26 +264,25 @@ export function BillingPage() {
   const buyerOk = !cart.b2b || (GSTIN_RE.test(buyerGstin) && cart.buyerName.trim().length > 0);
   const interState = !!store?.gstin && cart.b2b && GSTIN_RE.test(buyerGstin) && !!storeState && buyerGstin.slice(0, 2) !== storeState;
 
+  const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
+
   // Live totals with exactly the same maths the server uses.
   const calc = useMemo((): { totals: BillTotals | null; error: string | null } => {
     if (cart.items.length === 0) return { totals: null, error: null };
-    const lineDisc = cart.items.map((i) => toPaise(i.discount));
-    const billDisc = toPaise(cart.billDiscount);
-    if (lineDisc.some((d) => d === null) || billDisc === null) return { totals: null, error: 'Check the discount amounts.' };
+    const lineDisc = cart.items.map((i) => pctToBp(i.discount));
+    if (lineDisc.some((d) => d === null)) return { totals: null, error: 'Discount must be a % between 0 and 100.' };
     try {
       return {
         totals: computeBill(
-          cart.items.map((i, k) => ({ qty: i.qty, unitPricePaise: i.pricePaise, lineDiscountPaise: lineDisc[k]!, gstMode: i.gstMode, fixedRateBp: i.gstRateBp })),
-          billDisc,
-          !!store?.gstin,
-          interState,
+          cart.items.map((i, k) => ({ qty: i.qty, unit: i.unit, ratePaise: i.pricePaise, discountBp: lineDisc[k]!, gstRateBp: i.gstRateBp })),
+          { registered: !!store?.gstin, interState, taxMode },
         ),
         error: null,
       };
     } catch (e) {
       return { totals: null, error: errorText(e) };
     }
-  }, [cart.items, cart.billDiscount, store?.gstin, interState]);
+  }, [cart.items, store?.gstin, interState, taxMode]);
 
   const totals = calc.totals;
   const paid = ['cash', 'upi', 'card', 'credit', 'udhaar'].map((k) => toPaise(cart.pay[k as 'cash'])) as (number | null)[];
@@ -306,11 +326,11 @@ export function BillingPage() {
         idempotencyKey: cart.key,
         customerId,
         buyer: cart.b2b ? { gstin: buyerGstin, name: cart.buyerName.trim() } : null,
-        lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountPaise: toPaise(i.discount) ?? 0 })),
-        billDiscountPaise: toPaise(cart.billDiscount) ?? 0,
+        lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountBp: pctToBp(i.discount) ?? 0 })),
         payments,
       });
       setCart(emptyCart());
+      setCashGiven('');
       const print = printAfterRef.current;
       printAfterRef.current = false;
       navigate(`/bills/${res.bill.id}?new=1${print ? '&print=1' : ''}`);
@@ -414,10 +434,10 @@ export function BillingPage() {
               <thead>
                 <tr>
                   <th>Item</th>
-                  <th className="num">Price</th>
+                  <th className="hide-sm">HSN</th>
                   <th className="num">Qty</th>
-                  <th className="num">Discount ₹</th>
-                  <th className="num">GST</th>
+                  <th className="num">Rate{taxMode === 'incl' ? ' (incl.)' : ''}</th>
+                  <th className="num">Disc %</th>
                   <th className="num">Amount</th>
                   <th />
                 </tr>
@@ -430,35 +450,57 @@ export function BillingPage() {
                       <td className="cell-item">
                         <div className="item-name">{i.productName}</div>
                         <div className="muted small">
-                          {variantLabel(i)} · {i.sku}
-                          {i.qty > i.stock ? <span className="warn-text"> · only {i.stock} in stock</span> : null}
+                          {[variantLabel(i), i.sku, i.gstRateBp !== undefined ? `GST ${rate(i.gstRateBp)}` : ''].filter(Boolean).join(' · ')}
+                          {i.qty > i.stock ? <span className="warn-text"> · only {qtyText(Math.max(0, i.stock), i.unit)} in stock</span> : null}
                         </div>
                       </td>
-                      <td className="num" data-label="Price">{money(i.pricePaise)}</td>
+                      <td className="hide-sm small" data-label="HSN">{i.hsn}</td>
                       <td className="num cell-qty" data-label="Qty">
-                        <div className="qty">
-                          <button type="button" aria-label={`One less ${i.productName}`} onClick={() => (i.qty > 1 ? updateItem(i.variantId, { qty: i.qty - 1 }) : removeItem(i.variantId))}>
-                            −
-                          </button>
-                          <input
-                            aria-label={`Quantity of ${i.productName}`}
-                            inputMode="numeric"
-                            value={i.qty}
-                            onChange={(e) => {
-                              const n = Number(e.target.value.replace(/\D/g, ''));
-                              if (n >= 1 && n <= 9999) updateItem(i.variantId, { qty: n });
-                            }}
-                          />
-                          <button type="button" aria-label={`One more ${i.productName}`} onClick={() => updateItem(i.variantId, { qty: Math.min(9999, i.qty + 1) })}>
-                            +
-                          </button>
-                        </div>
+                        {i.unit === 'm' ? (
+                          <MetreInput item={i} onChange={(cm) => updateItem(i.variantId, { qty: cm })} />
+                        ) : (
+                          <div className="qty">
+                            <button type="button" aria-label={`One less ${i.productName}`} onClick={() => (i.qty > 1 ? updateItem(i.variantId, { qty: i.qty - 1 }) : removeItem(i.variantId))}>
+                              −
+                            </button>
+                            <input
+                              aria-label={`Quantity of ${i.productName}`}
+                              inputMode="numeric"
+                              value={i.qty}
+                              onChange={(e) => {
+                                const n = Number(e.target.value.replace(/\D/g, ''));
+                                if (n >= 1 && n <= 9999) updateItem(i.variantId, { qty: n });
+                              }}
+                            />
+                            <button type="button" aria-label={`One more ${i.productName}`} onClick={() => updateItem(i.variantId, { qty: Math.min(9999, i.qty + 1) })}>
+                              +
+                            </button>
+                          </div>
+                        )}
                       </td>
-                      <td className="num" data-label="Discount ₹">
-                        <input className="money-input" aria-label={`Discount on ${i.productName}`} inputMode="decimal" value={i.discount} placeholder="0" onChange={(e) => updateItem(i.variantId, { discount: e.target.value })} />
+                      <td className="num" data-label="Rate">
+                        {money(i.pricePaise)}
+                        {i.unit === 'm' ? ' /m' : ''}
                       </td>
-                      <td className="num small" data-label="GST">{line ? rate(line.rateBp) : '–'}</td>
-                      <td className="num cell-amount" data-label="Amount">{line ? money(line.net) : '–'}</td>
+                      <td className="num" data-label="Disc %">
+                        <input
+                          className="money-input pct-input"
+                          aria-label={`Discount % on ${i.productName}`}
+                          inputMode="decimal"
+                          value={i.discount}
+                          placeholder="0"
+                          onChange={(e) => updateItem(i.variantId, { discount: e.target.value })}
+                          onBlur={() => {
+                            const bp = pctToBp(i.discount);
+                            // Going above the item's max discount needs a deliberate yes.
+                            if (bp !== null && bp > i.maxDiscountBp && !window.confirm(`Max discount on ${i.productName} is ${bpToPct(i.maxDiscountBp)}%. Give ${bpToPct(bp)}% anyway?`)) {
+                              updateItem(i.variantId, { discount: i.maxDiscountBp ? bpToPct(i.maxDiscountBp) : '' });
+                            }
+                          }}
+                        />
+                        <div className="muted small">max {bpToPct(i.maxDiscountBp)}%</div>
+                      </td>
+                      <td className="num cell-amount" data-label="Amount">{line ? money(line.amount) : '–'}</td>
                       <td className="cell-remove">
                         <button type="button" className="icon-btn" aria-label={`Remove ${i.productName}`} onClick={() => removeItem(i.variantId)}>
                           ×
@@ -536,20 +578,30 @@ export function BillingPage() {
         ) : null}
 
         <h2>Bill</h2>
-        <div className="field">
-          <label htmlFor="bill-disc">Bill discount ₹</label>
-          <input id="bill-disc" inputMode="decimal" placeholder="0" value={cart.billDiscount} onChange={(e) => setCart({ ...cart, billDiscount: e.target.value })} />
-        </div>
         <Alert>{calc.error}</Alert>
         <dl className="totals">
           <dt>Items</dt>
-          <dd>{cart.items.reduce((a, i) => a + i.qty, 0)}</dd>
+          <dd>
+            {cart.items.length} lines · {itemsText(cart.items)}
+          </dd>
+          {totals ? (
+            <>
+              <dt>Total</dt>
+              <dd>{money(totals.gross)}</dd>
+            </>
+          ) : null}
           {totals && totals.discount > 0 ? (
             <>
-              <dt>MRP total</dt>
-              <dd>{money(totals.gross)}</dd>
               <dt>Discount</dt>
               <dd>−{money(totals.discount)}</dd>
+            </>
+          ) : null}
+          {totals && taxMode === 'excl' ? (
+            <>
+              <dt>Net amount</dt>
+              <dd>{money(totals.amount)}</dd>
+              <dt>GST added</dt>
+              <dd>+{money(totals.gst)}</dd>
             </>
           ) : null}
           {totals && totals.roundOff !== 0 ? (
@@ -599,6 +651,18 @@ export function BillingPage() {
             <span className="muted small">needs mobile</span>
           )}
         </div>
+        {totals && (toPaise(cart.pay.cash) ?? 0) > 0 ? (
+          <div className="field cash-given">
+            <label htmlFor="cash-given">Cash received from customer ₹</label>
+            <input id="cash-given" inputMode="decimal" value={cashGiven} onChange={(e) => setCashGiven(e.target.value)} placeholder={cart.pay.cash} />
+            {(() => {
+              const given = toPaise(cashGiven);
+              const cash = toPaise(cart.pay.cash) ?? 0;
+              if (!cashGiven || given === null) return null;
+              return given >= cash ? <div className="field-hint"><strong>Return {money(given - cash)}</strong></div> : <div className="field-error">Short by {money(cash - given)}</div>;
+            })()}
+          </div>
+        ) : null}
         {totals ? (
           <div className={`remaining ${remaining === 0 ? 'ok' : 'due'}`} role="status">
             {!paidOk ? 'Check the payment amounts.' : remaining === 0 ? 'Payment matches the bill.' : remaining > 0 ? `${money(remaining)} still to collect` : `${money(-remaining)} too much`}
@@ -634,6 +698,43 @@ export function BillingPage() {
         ) : null}
       </aside>
 
+      {metreFor ? (
+        <Modal
+          title={`How many metres? · ${metreFor.productName}`}
+          onClose={() => {
+            setMetreFor(null);
+            setMetres('');
+            scanRef.current?.focus();
+          }}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cm = metresToCm(metres);
+              if (!cm) return;
+              addVariant(metreFor, cm);
+              setMetreFor(null);
+              setMetres('');
+              scanRef.current?.focus();
+            }}
+          >
+            <p className="muted">
+              {money(metreFor.pricePaise)} per metre · {qtyText(Math.max(0, Number(metreFor.stock)), 'm')} left
+            </p>
+            <div className="field">
+              <label htmlFor="metres">Metres</label>
+              <input id="metres" autoFocus inputMode="decimal" value={metres} onChange={(e) => setMetres(e.target.value)} placeholder="e.g. 2.75" aria-invalid={metres !== '' && !metresToCm(metres) ? true : undefined} />
+            </div>
+            {metresToCm(metres) ? <p>Amount before discount: {money(Math.round((metresToCm(metres)! * metreFor.pricePaise) / 100))}</p> : null}
+            <div className="modal-actions">
+              <Button type="submit" disabled={!metresToCm(metres)}>
+                Add to bill
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
       {showHeld ? (
         <Modal title="Bills on hold" onClose={() => setShowHeld(false)}>
           {held.length === 0 ? <p className="muted">No bills on hold.</p> : null}
@@ -663,7 +764,7 @@ export function BillingPage() {
       {totals ? (
         <div className="paybar no-print">
           <div>
-            <div className="small muted">{cart.items.reduce((a, i) => a + i.qty, 0)} items · to pay</div>
+            <div className="small muted">{itemsText(cart.items)} · to pay</div>
             <strong className="paybar-total">{money(due)}</strong>
           </div>
           {remaining === 0 && paidOk ? (
@@ -676,5 +777,31 @@ export function BillingPage() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Metres typed as "2.75"; the cart keeps centimetres. Shows what was typed until it is a valid amount. */
+function MetreInput({ item, onChange }: { item: { qty: number; productName: string }; onChange: (cm: number) => void }) {
+  const [text, setText] = useState(qtyNumber(item.qty, 'm'));
+  useEffect(() => {
+    if (metresToCm(text) !== item.qty) setText(qtyNumber(item.qty, 'm'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.qty]);
+  return (
+    <span className="metre-input">
+      <input
+        aria-label={`Metres of ${item.productName}`}
+        inputMode="decimal"
+        value={text}
+        aria-invalid={metresToCm(text) ? undefined : true}
+        onChange={(e) => {
+          setText(e.target.value);
+          const cm = metresToCm(e.target.value);
+          if (cm && cm <= 100_000) onChange(cm);
+        }}
+        onBlur={() => setText(qtyNumber(item.qty, 'm'))}
+      />{' '}
+      m
+    </span>
   );
 }

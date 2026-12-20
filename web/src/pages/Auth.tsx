@@ -3,18 +3,20 @@ import { Link } from 'react-router-dom';
 import { post } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Field, useAction } from '../components/ui';
+import { TaxModeChooser } from '../components/TaxMode';
 
 export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
   const { refresh } = useSession();
   const { busy, error, run } = useAction();
   const [f, setF] = useState({ mobile: '', password: '', businessName: '', ownerName: '', storeName: '', storeCode: '', gstin: '' });
+  const [taxMode, setTaxMode] = useState<'incl' | 'excl'>('incl');
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
       if (mode === 'login') await post('/auth/login', { mobile: f.mobile.trim(), password: f.password });
-      else await post('/auth/signup', { ...f, mobile: f.mobile.trim(), storeCode: f.storeCode.trim().toUpperCase(), gstin: f.gstin.trim().toUpperCase() });
+      else await post('/auth/signup', { ...f, mobile: f.mobile.trim(), storeCode: f.storeCode.trim().toUpperCase(), gstin: f.gstin.trim().toUpperCase(), taxMode });
       await refresh();
     });
   };
@@ -52,6 +54,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
             <Field label="First store name" value={f.storeName} onChange={set('storeName')} required hint="e.g. MG Road" />
             <Field label="Store code" value={f.storeCode} onChange={set('storeCode')} maxLength={4} required hint="2 to 4 letters or digits. Starts every bill number, e.g. MG01." />
             <Field label="GSTIN (optional)" value={f.gstin} onChange={set('gstin')} maxLength={15} hint="Leave blank if the store is not GST registered. Bills will then be bills of supply." />
+            <div className="field">
+              <span className="label-text">How should GST show on your bills? You can change it later in Settings.</span>
+              <TaxModeChooser value={taxMode} onChange={setTaxMode} />
+            </div>
           </>
         ) : null}
         <Alert>{error}</Alert>

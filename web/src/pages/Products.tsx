@@ -3,9 +3,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { get, patch, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
-import { money, paiseToInput, rate, toPaise, variantLabel } from '../format';
+import { bpToPct, money, paiseToInput, qtyText, rate, toPaise, unitName, variantLabel, type Unit } from '../format';
+import { pctToBp } from '../../../server/src/gst';
 
-const GST_RATES = [0, 300, 500, 1200, 1800, 2800];
+const GST_RATES = [0, 500, 1200, 1800, 300, 2800];
 
 export function ProductsPage() {
   const { storeId, canManage } = useSession();
@@ -57,11 +58,11 @@ export function ProductsPage() {
                     <tr key={p.id} className={p.active ? '' : 'inactive'}>
                       <td>
                         <Link to={`/products/${p.id}`}>{p.name}</Link>
-                        <div className="muted small">{[p.brand, p.category, p.hsn && `HSN ${p.hsn}`].filter(Boolean).join(' · ')}</div>
+                        <div className="muted small">{[p.unit === 'm' ? 'By metre' : '', p.brand, p.category, p.hsn && `HSN ${p.hsn}`, `GST ${rate(p.gstRateBp)}`].filter(Boolean).join(' · ')}</div>
                       </td>
                       <td className="small">{p.variants.map((v: any) => variantLabel(v) || v.sku).join(', ')}</td>
                       <td className="num">{prices.length ? (lo === hi ? money(lo) : `${money(lo)} – ${money(hi)}`) : '–'}</td>
-                      <td className="num">{p.variants.reduce((a: number, v: any) => a + Number(v.stock), 0)}</td>
+                      <td className="num">{qtyText(p.variants.reduce((a: number, v: any) => a + Number(v.stock), 0), p.unit)}</td>
                     </tr>
                   );
                 })}
@@ -83,22 +84,31 @@ interface VariantDraft {
   cost: string;
   barcode: string;
   reorder: string;
+  maxDisc: string;
+}
+
+/** Suppliers for the dropdown (owners and managers only). */
+function useSuppliers() {
+  const { canManage } = useSession();
+  const { data } = useLoad(() => (canManage ? get('/suppliers') : Promise.resolve({ suppliers: [] })), [canManage]);
+  return (data?.suppliers ?? []) as { id: string; name: string; gstRateBp: number; active: boolean }[];
 }
 
 export function NewProductPage() {
   const navigate = useNavigate();
   const { busy, error, setError, run } = useAction();
-  const [p, setP] = useState({ name: '', category: '', brand: '', hsn: '', gstMode: 'apparel', gstRateBp: '500' });
+  const suppliers = useSuppliers();
+  const [p, setP] = useState({ name: '', category: '', brand: '', hsn: '', gstRateBp: '500', unit: 'pc' as Unit, supplierId: '' });
   const [sizes, setSizes] = useState('S, M, L, XL');
   const [colours, setColours] = useState('');
-  const [base, setBase] = useState({ mrp: '', price: '', cost: '' });
+  const [base, setBase] = useState({ mrp: '', price: '', cost: '', maxDisc: '' });
   const [variants, setVariants] = useState<VariantDraft[]>([]);
 
   const generate = () => {
     const ss = sizes.split(',').map((s) => s.trim()).filter(Boolean);
     const cs = colours.split(',').map((s) => s.trim()).filter(Boolean);
     const combos: VariantDraft[] = [];
-    for (const s of ss.length ? ss : ['']) for (const c of cs.length ? cs : ['']) combos.push({ size: s, colour: c, mrp: base.mrp, price: base.price || base.mrp, cost: base.cost, barcode: '', reorder: '2' });
+    for (const s of ss.length ? ss : ['']) for (const c of cs.length ? cs : ['']) combos.push({ size: s, colour: c, mrp: base.mrp, price: base.price || base.mrp, cost: base.cost, barcode: '', reorder: '2', maxDisc: base.maxDisc });
     if (combos.length > 200) return setError('That makes more than 200 variants. Use fewer sizes or colours.');
     setVariants(combos);
   };
@@ -113,10 +123,13 @@ export function NewProductPage() {
         const cost = toPaise(v.cost);
         if (mrp === null || price === null || cost === null || mrp === 0) throw new Error(`Row ${i + 1}: check MRP, price and cost.`);
         if (price > mrp) throw new Error(`Row ${i + 1}: selling price is more than MRP.`);
-        return { size: v.size, colour: v.colour, mrpPaise: mrp, pricePaise: price, costPaise: cost, barcode: v.barcode.trim() || undefined, reorderLevel: Number(v.reorder) || 0 };
+        const maxDiscountBp = pctToBp(v.maxDisc);
+        if (maxDiscountBp === null) throw new Error(`Row ${i + 1}: max discount must be 0 to 100%.`);
+        return { size: v.size, colour: v.colour, mrpPaise: mrp, pricePaise: price, costPaise: cost, barcode: v.barcode.trim() || undefined, reorderLevel: Number(v.reorder) || 0, maxDiscountBp };
       });
+      if (!/^\d{4,8}$/.test(p.hsn)) throw new Error('Enter the HSN code (4 to 8 digits).');
       const res = await post('/products', {
-        product: { name: p.name, category: p.category, brand: p.brand, hsn: p.hsn, gstMode: p.gstMode, gstRateBp: p.gstMode === 'fixed' ? Number(p.gstRateBp) : null },
+        product: { name: p.name, category: p.category, brand: p.brand, hsn: p.hsn, gstRateBp: Number(p.gstRateBp), unit: p.unit, supplierId: p.supplierId || null },
         variants: vs,
       });
       navigate(`/products/${res.product.id}`);
@@ -133,20 +146,36 @@ export function NewProductPage() {
           <Field label="Product name" value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} required maxLength={160} hint="e.g. Cotton Kurta, Slim Fit Jeans" />
           <Field label="Brand" value={p.brand} onChange={(e) => setP({ ...p, brand: e.target.value })} maxLength={60} />
           <Field label="Category" value={p.category} onChange={(e) => setP({ ...p, category: e.target.value })} maxLength={60} hint="e.g. Kurta, Saree, Jeans" />
-          <Field label="HSN code" value={p.hsn} onChange={(e) => setP({ ...p, hsn: e.target.value.replace(/\D/g, '') })} maxLength={8} hint="Readymade garments are usually 61xx or 62xx." />
-          <Select label="GST" value={p.gstMode} onChange={(e) => setP({ ...p, gstMode: e.target.value })}>
-            <option value="apparel">Clothing: 5% up to ₹2,500 a piece, 18% above</option>
-            <option value="fixed">Fixed rate (footwear, accessories…)</option>
+          <Field label="HSN code" value={p.hsn} onChange={(e) => setP({ ...p, hsn: e.target.value.replace(/\D/g, '') })} maxLength={8} required hint="Required. Readymade garments 61xx/62xx, fabric 50xx-55xx." />
+          <Select label="How it's sold" value={p.unit} onChange={(e) => setP({ ...p, unit: e.target.value as Unit })}>
+            <option value="pc">Per piece</option>
+            <option value="m">By metre (fabric)</option>
           </Select>
-          {p.gstMode === 'fixed' ? (
-            <Select label="GST rate" value={p.gstRateBp} onChange={(e) => setP({ ...p, gstRateBp: e.target.value })}>
-              {GST_RATES.map((r) => (
-                <option key={r} value={r}>
-                  {rate(r)}
+          {suppliers.length ? (
+            <Select
+              label="Supplier"
+              value={p.supplierId}
+              onChange={(e) => {
+                const sup = suppliers.find((x) => x.id === e.target.value);
+                // GST comes from the supplier ledger; it can still be changed below for this item.
+                setP({ ...p, supplierId: e.target.value, gstRateBp: sup ? String(sup.gstRateBp) : p.gstRateBp });
+              }}
+            >
+              <option value="">No supplier</option>
+              {suppliers.filter((x) => x.active).map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name} · GST {rate(x.gstRateBp)}
                 </option>
               ))}
             </Select>
           ) : null}
+          <Select label="GST rate" value={p.gstRateBp} onChange={(e) => setP({ ...p, gstRateBp: e.target.value })}>
+            {GST_RATES.map((r) => (
+              <option key={r} value={r}>
+                {rate(r)}
+              </option>
+            ))}
+          </Select>
         </div>
       </div>
       <div className="card">
@@ -154,9 +183,10 @@ export function NewProductPage() {
         <div className="grid2">
           <Field label="Sizes (comma separated)" value={sizes} onChange={(e) => setSizes(e.target.value)} hint="e.g. S, M, L, XL or 28, 30, 32" />
           <Field label="Colours (comma separated)" value={colours} onChange={(e) => setColours(e.target.value)} hint="Leave blank if only one colour" />
-          <Field label="MRP ₹" value={base.mrp} inputMode="decimal" onChange={(e) => setBase({ ...base, mrp: e.target.value })} />
-          <Field label="Selling price ₹" value={base.price} inputMode="decimal" onChange={(e) => setBase({ ...base, price: e.target.value })} hint="Leave blank to sell at MRP" />
+          <Field label={p.unit === 'm' ? 'MRP ₹ per metre' : 'MRP ₹'} value={base.mrp} inputMode="decimal" onChange={(e) => setBase({ ...base, mrp: e.target.value })} />
+          <Field label={p.unit === 'm' ? 'Selling price ₹ per metre' : 'Selling price ₹'} value={base.price} inputMode="decimal" onChange={(e) => setBase({ ...base, price: e.target.value })} hint="Leave blank to sell at MRP" />
           <Field label="Cost price ₹" value={base.cost} inputMode="decimal" onChange={(e) => setBase({ ...base, cost: e.target.value })} hint="Only owners and managers see this" />
+          <Field label="Max discount %" value={base.maxDisc} inputMode="decimal" onChange={(e) => setBase({ ...base, maxDisc: e.target.value })} hint="Billing starts each line at this discount" />
         </div>
         <Button type="button" variant="secondary" onClick={generate}>
           Make sizes and colours
@@ -173,6 +203,7 @@ export function NewProductPage() {
                   <th>Cost ₹</th>
                   <th>Barcode</th>
                   <th>Reorder at</th>
+                  <th>Max disc %</th>
                   <th />
                 </tr>
               </thead>
@@ -186,6 +217,7 @@ export function NewProductPage() {
                     <td><input aria-label="Cost" inputMode="decimal" value={v.cost} onChange={(e) => setV(i, 'cost', e.target.value)} /></td>
                     <td><input aria-label="Barcode" placeholder="Auto" value={v.barcode} maxLength={32} onChange={(e) => setV(i, 'barcode', e.target.value)} /></td>
                     <td><input aria-label="Reorder level" inputMode="numeric" value={v.reorder} onChange={(e) => setV(i, 'reorder', e.target.value.replace(/\D/g, ''))} /></td>
+                    <td><input aria-label="Max discount %" inputMode="decimal" value={v.maxDisc} onChange={(e) => setV(i, 'maxDisc', e.target.value)} /></td>
                     <td><button type="button" className="icon-btn" aria-label="Remove row" onClick={() => setVariants(variants.filter((_, j) => j !== i))}>×</button></td>
                   </tr>
                 ))}
@@ -210,6 +242,7 @@ export function ProductDetailPage() {
   const { data, error, loading, reload } = useLoad(() => get(`/products/${id}`), [id]);
   const [editing, setEditing] = useState<any | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editingItem, setEditingItem] = useState(false);
   const toggle = useAction();
   if (loading && !data) return <Loading />;
   if (error) return <Alert onRetry={reload}>{error}</Alert>;
@@ -224,6 +257,9 @@ export function ProductDetailPage() {
             <Link className="btn btn-secondary" to={`/labels?product=${p.id}`}>
               Print labels
             </Link>
+            <Button variant="secondary" onClick={() => setEditingItem(true)}>
+              Edit item
+            </Button>
             <Button variant="secondary" onClick={() => setAdding(true)}>
               Add size / colour
             </Button>
@@ -240,7 +276,7 @@ export function ProductDetailPage() {
       <Alert>{toggle.error}</Alert>
       {!p.active ? <Alert kind="warn">This product is switched off and cannot be billed.</Alert> : null}
       <p className="muted">
-        {[p.brand, p.category, p.hsn && `HSN ${p.hsn}`, p.gstMode === 'apparel' ? 'GST 5% / 18% by price' : `GST ${rate(p.gstRateBp)}`].filter(Boolean).join(' · ')}
+        {[unitName[p.unit as Unit] ?? '', p.brand, p.category, p.hsn && `HSN ${p.hsn}`, `GST ${rate(p.gstRateBp)}`, p.supplierName && `Supplier ${p.supplierName}`].filter(Boolean).join(' · ')}
       </p>
       <div className="table-wrap">
         <table>
@@ -250,7 +286,8 @@ export function ProductDetailPage() {
               <th>SKU</th>
               <th>Barcode</th>
               <th className="num">MRP</th>
-              <th className="num">Price</th>
+              <th className="num">Price{p.unit === 'm' ? ' /m' : ''}</th>
+              <th className="num">Max disc</th>
               {canManage ? <th className="num">Cost</th> : null}
               <th>Stock</th>
               {canManage ? <th /> : null}
@@ -263,9 +300,10 @@ export function ProductDetailPage() {
                 <td>{v.sku}</td>
                 <td className="mono">{v.barcode}</td>
                 <td className="num">{money(v.mrpPaise)}</td>
-                <td className="num">{money(v.pricePaise)}</td>
+                <td className="num">{v.pricePaise > 0 ? money(v.pricePaise) : <span className="badge">not set</span>}</td>
+                <td className="num">{v.maxDiscountBp ? `${bpToPct(v.maxDiscountBp)}%` : '–'}</td>
                 {canManage ? <td className="num">{money(v.costPaise)}</td> : null}
-                <td className="small">{v.stock.length ? v.stock.map((s: any) => `${code(s.storeId)}: ${s.qty}`).join(' · ') : '0'}</td>
+                <td className="small">{v.stock.length ? v.stock.map((s: any) => `${code(s.storeId)}: ${qtyText(s.qty, p.unit)}`).join(' · ') : '0'}</td>
                 {canManage ? (
                   <td>
                     <button className="link" onClick={() => setEditing(v)}>
@@ -278,6 +316,7 @@ export function ProductDetailPage() {
           </tbody>
         </table>
       </div>
+      {editingItem ? <ItemModal product={p} onClose={() => setEditingItem(false)} onSaved={() => { setEditingItem(false); void reload(); }} /> : null}
       {editing ? <VariantModal productId={p.id} variant={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} /> : null}
       {adding ? <VariantModal productId={p.id} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); void reload(); }} /> : null}
     </div>
@@ -292,6 +331,7 @@ function VariantModal({ productId, variant, onClose, onSaved }: { productId: str
     price: variant ? paiseToInput(variant.pricePaise) : '',
     cost: variant ? paiseToInput(variant.costPaise ?? 0) : '',
     reorder: String(variant?.reorderLevel ?? 2),
+    maxDisc: variant ? bpToPct(variant.maxDiscountBp ?? 0) : '',
     barcode: '',
     active: variant?.active ?? true,
   });
@@ -303,7 +343,9 @@ function VariantModal({ productId, variant, onClose, onSaved }: { productId: str
       const cost = toPaise(f.cost);
       if (mrp === null || price === null || cost === null) throw new Error('Check the amounts.');
       if (price > mrp) throw new Error('Selling price cannot be more than MRP.');
-      const body = { size: f.size, colour: f.colour, mrpPaise: mrp, pricePaise: price, costPaise: cost, reorderLevel: Number(f.reorder) || 0 };
+      const maxDiscountBp = pctToBp(f.maxDisc);
+      if (maxDiscountBp === null) throw new Error('Max discount must be between 0 and 100%.');
+      const body = { size: f.size, colour: f.colour, mrpPaise: mrp, pricePaise: price, costPaise: cost, reorderLevel: Number(f.reorder) || 0, maxDiscountBp };
       if (variant) await patch(`/variants/${variant.id}`, { ...body, active: f.active });
       else await post(`/products/${productId}/variants`, { ...body, barcode: f.barcode.trim() || undefined });
       onSaved();
@@ -317,6 +359,7 @@ function VariantModal({ productId, variant, onClose, onSaved }: { productId: str
         <Field label="Selling price ₹" inputMode="decimal" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} />
         <Field label="Cost price ₹" inputMode="decimal" value={f.cost} onChange={(e) => setF({ ...f, cost: e.target.value })} />
         <Field label="Reorder at" inputMode="numeric" value={f.reorder} onChange={(e) => setF({ ...f, reorder: e.target.value.replace(/\D/g, '') })} hint="Shows as low stock at or below this" />
+ <Field label="Max discount %" inputMode="decimal" value={f.maxDisc} onChange={(e) => setF({ ...f, maxDisc: e.target.value })} hint="Billing starts at this discount" />
         {!variant ? <Field label="Barcode" placeholder="Auto" value={f.barcode} maxLength={32} onChange={(e) => setF({ ...f, barcode: e.target.value })} /> : null}
       </div>
       {variant ? (
@@ -330,6 +373,63 @@ function VariantModal({ productId, variant, onClose, onSaved }: { productId: str
           Cancel
         </Button>
         <Button busy={busy} onClick={save}>
+          Save
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+function ItemModal({ product, onClose, onSaved }: { product: any; onClose: () => void; onSaved: () => void }) {
+  const suppliers = useSuppliers();
+  const [f, setF] = useState({
+    name: product.name as string,
+    hsn: product.hsn as string,
+    category: product.category as string,
+    brand: product.brand as string,
+    gstRateBp: String(product.gstRateBp),
+    supplierId: (product.supplierId ?? '') as string,
+  });
+  const { busy, error, run } = useAction();
+  return (
+    <Modal title="Edit item" onClose={onClose}>
+      <div className="grid2">
+        <Field label="Name" value={f.name} maxLength={160} onChange={(e) => setF({ ...f, name: e.target.value })} />
+        <Field label="HSN code" value={f.hsn} maxLength={8} onChange={(e) => setF({ ...f, hsn: e.target.value.replace(/\D/g, '') })} />
+        <Field label="Category" value={f.category} maxLength={60} onChange={(e) => setF({ ...f, category: e.target.value })} />
+        <Field label="Brand" value={f.brand} maxLength={60} onChange={(e) => setF({ ...f, brand: e.target.value })} />
+        <Select label="Supplier" value={f.supplierId} onChange={(e) => setF({ ...f, supplierId: e.target.value })}>
+          <option value="">No supplier</option>
+          {suppliers.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name} · GST {rate(x.gstRateBp)}
+            </option>
+          ))}
+        </Select>
+        <Select label="GST rate for this item" value={f.gstRateBp} onChange={(e) => setF({ ...f, gstRateBp: e.target.value })}>
+          {GST_RATES.map((r) => (
+            <option key={r} value={r}>
+              {rate(r)}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <p className="muted small">{unitName[product.unit as Unit]}. This is fixed once the item has stock or sales.</p>
+      <Alert>{error}</Alert>
+      <div className="modal-actions">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          busy={busy}
+          onClick={() =>
+            void run(async () => {
+              if (!/^\d{4,8}$/.test(f.hsn)) throw new Error('Enter the HSN code (4 to 8 digits).');
+              await patch(`/products/${product.id}`, { name: f.name, hsn: f.hsn, category: f.category, brand: f.brand, gstRateBp: Number(f.gstRateBp), supplierId: f.supplierId || null });
+              onSaved();
+            })
+          }
+        >
           Save
         </Button>
       </div>

@@ -4,26 +4,62 @@ import { withTx } from '../db.js';
 import { requireRole, resolveStore, resolveStoreFilter } from '../auth.js';
 import { notFound } from '../errors.js';
 import { assertVariantsInOrg, changeStock } from '../stock.js';
+import { mulDivRound, UNIT_DIVISOR, type Unit } from '../gst.js';
 import { gstin, name, optionalText, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+
+const supplierCols = `id, name, phone, gstin, gst_rate_bp AS "gstRateBp", state_code AS "stateCode", credit_days AS "creditDays", transporter, active`;
+
+const supplierBody = z.object({
+  name,
+  phone: optionalText(20),
+  gstin: gstin.nullable().optional().or(z.literal('').transform(() => null)),
+  // GST rate set once on the supplier; every item bought from them carries it.
+  gstRateBp: z.union([z.literal(0), z.literal(300), z.literal(500), z.literal(1200), z.literal(1800), z.literal(2800), z.literal(4000)], { message: 'Pick a GST rate' }).default(500),
+  stateCode: z.string().regex(/^\d{2}$/, 'Pick the supplier state').nullable().optional(),
+  creditDays: z.number().int().min(0).max(365).default(0),
+  transporter: optionalText(120),
+});
+
+/** State comes from the GSTIN's first two digits when there is one. */
+const supplierState = (b: { gstin?: string | null; stateCode?: string | null }) => (b.gstin ? b.gstin.slice(0, 2) : (b.stateCode ?? null));
 
 export async function purchaseRoutes(app: FastifyInstance): Promise<void> {
   app.get('/suppliers', async (req) => {
     const user = requireRole(req, 'owner', 'manager');
-    const { rows } = await app.db.query(
-      `SELECT id, name, phone, gstin FROM suppliers WHERE org_id = $1 ORDER BY lower(name)`,
-      [user.orgId],
-    );
+    const { rows } = await app.db.query(`SELECT ${supplierCols} FROM suppliers WHERE org_id = $1 ORDER BY active DESC, lower(name)`, [user.orgId]);
     return { suppliers: rows };
   });
 
   app.post('/suppliers', async (req, reply) => {
     const user = requireRole(req, 'owner', 'manager');
-    const body = parse(z.object({ name, phone: optionalText(20), gstin: gstin.nullable().optional().or(z.literal('').transform(() => null)) }), req.body);
+    const body = parse(supplierBody, req.body);
     const { rows } = await app.db.query(
-      'INSERT INTO suppliers(org_id, name, phone, gstin) VALUES ($1, $2, $3, $4) RETURNING id, name, phone, gstin',
-      [user.orgId, body.name, body.phone, body.gstin ?? null],
+      `INSERT INTO suppliers(org_id, name, phone, gstin, gst_rate_bp, state_code, credit_days, transporter)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${supplierCols}`,
+      [user.orgId, body.name, body.phone, body.gstin ?? null, body.gstRateBp, supplierState(body), body.creditDays, body.transporter],
     );
     return reply.status(201).send({ supplier: rows[0] });
+  });
+
+  app.patch('/suppliers/:id', async (req) => {
+    const user = requireRole(req, 'owner', 'manager');
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(supplierBody.partial().extend({ active: z.boolean().optional() }), req.body);
+    const gstinGiven = body.gstin !== undefined;
+    const { rows } = await app.db.query(
+      `UPDATE suppliers SET name = COALESCE($3, name), phone = COALESCE($4, phone),
+          gstin = CASE WHEN $5::boolean THEN $6 ELSE gstin END,
+          gst_rate_bp = COALESCE($7, gst_rate_bp),
+          state_code = COALESCE($8, state_code),
+          credit_days = COALESCE($9, credit_days), transporter = COALESCE($10, transporter), active = COALESCE($11, active)
+        WHERE id = $1 AND org_id = $2 RETURNING ${supplierCols}`,
+      [
+        id, user.orgId, body.name ?? null, body.phone ?? null, gstinGiven, body.gstin ?? null, body.gstRateBp ?? null,
+        body.gstin ? body.gstin.slice(0, 2) : (body.stateCode ?? null), body.creditDays ?? null, body.transporter ?? null, body.active ?? null,
+      ],
+    );
+    if (!rows[0]) throw notFound('Supplier');
+    return { supplier: rows[0] };
   });
 
   // Goods received from a supplier: adds stock to the store and updates cost price.
@@ -46,7 +82,12 @@ export async function purchaseRoutes(app: FastifyInstance): Promise<void> {
         const s = await tx.query('SELECT 1 FROM suppliers WHERE id = $1 AND org_id = $2', [body.supplierId, user.orgId]);
         if (!s.rowCount) throw notFound('Supplier');
       }
-      const total = body.lines.reduce((a, l) => a + l.qty * l.costPaise, 0);
+      // Metre items: qty is centimetres and cost is per metre.
+      const units = await tx.query<{ id: string; unit: Unit }>('SELECT v.id, p.unit FROM variants v JOIN products p ON p.id = v.product_id WHERE v.id = ANY($1)', [
+        body.lines.map((l) => l.variantId),
+      ]);
+      const unitOf = new Map(units.rows.map((r) => [r.id, r.unit]));
+      const total = body.lines.reduce((a, l) => a + mulDivRound(l.qty, l.costPaise, UNIT_DIVISOR[unitOf.get(l.variantId) ?? 'pc']), 0);
       const { rows } = await tx.query(
         `INSERT INTO purchases(org_id, store_id, supplier_id, supplier_invoice_no, total_cost_paise, note, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at AS "createdAt"`,

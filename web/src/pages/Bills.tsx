@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { get, newKey, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
-import { dateTime, methodName, money, rate, todayIst } from '../format';
+import { bpToPct, dateTime, methodName, metresToCm, money, qtyNumber, qtyText, rate, todayIst } from '../format';
 import { Icon } from '../components/Icon';
 import { amountInWords } from '../../../server/src/gst';
 
@@ -75,7 +75,7 @@ function whatsappText(b: any): string {
     `${b.isTaxInvoice ? 'Tax invoice' : 'Bill'} ${b.invoiceNo}`,
     dateTime(b.createdAt),
     '',
-    ...b.lines.map((l: any) => `${l.productName}${l.variantLabel ? ' (' + l.variantLabel + ')' : ''} x${l.qty}  ${money(l.netPaise)}`),
+    ...b.lines.map((l: any) => `${l.productName}${l.variantLabel ? ' (' + l.variantLabel + ')' : ''} x ${qtyText(l.qty, l.unit)}  ${money(l.netPaise)}`),
     '',
     b.discountPaise > 0 ? `You saved ${money(b.discountPaise)}` : '',
     `*Total ${money(b.totalPaise)}*`,
@@ -151,7 +151,7 @@ function TaxTotals({ b }: { b: any }) {
       ) : null}
       {b.isTaxInvoice ? (
         <>
-          <dt>Taxable value</dt>
+          <dt>{b.taxMode === 'excl' ? 'Net amount (taxable)' : 'Taxable value'}</dt>
           <dd>{money(b.taxablePaise)}</dd>
           {isInter(b) ? (
             <>
@@ -251,12 +251,12 @@ export function Receipt({ bill: b }: { bill: any }) {
                 <div className="small">
                   {l.hsn ? `HSN ${l.hsn} · ` : ''}
                   {b.isTaxInvoice ? `GST ${rate(l.gstRateBp)}` : ''}
-                  {l.discountPaise > 0 ? ` · Disc ${money(l.discountPaise)}` : ''}
+                  {l.discountPaise > 0 ? ` · Disc ${l.discountBp ? `${bpToPct(l.discountBp)}%` : money(l.discountPaise)}` : ''}
                 </div>
               </td>
-              <td className="num">{l.qty}</td>
+              <td className="num">{qtyText(l.qty, l.unit)}</td>
               <td className="num">{money(l.unitPricePaise)}</td>
-              <td className="num">{money(l.netPaise)}</td>
+              <td className="num">{money(l.grossPaise - l.discountPaise)}</td>
             </tr>
           ))}
         </tbody>
@@ -277,7 +277,7 @@ export function Receipt({ bill: b }: { bill: any }) {
         <KhataNote b={b} />
       </div>
       {b.terms ? <div className="r-terms">{b.terms}</div> : null}
-      <div className="center small">Prices include GST. Thank you, visit again!</div>
+      <div className="center small">{b.taxMode === 'excl' ? 'GST added on the net amount.' : 'Prices include GST.'} Thank you, visit again!</div>
     </div>
   );
 }
@@ -329,7 +329,7 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
             <th>HSN</th>
             <th className="num">Qty</th>
             <th className="num">Rate</th>
-            {b.discountPaise > 0 ? <th className="num">Discount</th> : null}
+            {b.discountPaise > 0 ? <th className="num">Disc</th> : null}
             {b.isTaxInvoice ? (
               <>
                 <th className="num">Taxable</th>
@@ -349,9 +349,12 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
                 {l.variantLabel ? <div className="small muted">{l.variantLabel}</div> : null}
               </td>
               <td>{l.hsn}</td>
-              <td className="num">{l.qty}</td>
-              <td className="num">{money(l.unitPricePaise)}</td>
-              {b.discountPaise > 0 ? <td className="num">{l.discountPaise ? money(l.discountPaise) : ''}</td> : null}
+              <td className="num">{qtyText(l.qty, l.unit)}</td>
+              <td className="num">
+                {money(l.unitPricePaise)}
+                {l.unit === 'm' ? '/m' : ''}
+              </td>
+              {b.discountPaise > 0 ? <td className="num">{l.discountBp ? `${bpToPct(l.discountBp)}%` : l.discountPaise ? money(l.discountPaise) : ''}</td> : null}
               {b.isTaxInvoice ? (
                 <>
                   <td className="num">{money(l.taxablePaise)}</td>
@@ -504,17 +507,31 @@ function ReturnModal({ bill, onClose, onDone }: { bill: any; onClose: () => void
                 <td>
                   {l.productName} <span className="muted small">{l.variantLabel}</span>
                   <div className="muted small">
-                    Bought {l.qty}, returned {l.returnedQty}
+                    Bought {qtyText(l.qty, l.unit)}, returned {qtyText(l.returnedQty, l.unit)}
                   </div>
                 </td>
                 <td className="num">
-                  <select aria-label={`Return quantity for ${l.productName}`} value={qty[l.id] ?? 0} disabled={left === 0} onChange={(e) => setQty({ ...qty, [l.id]: Number(e.target.value) })}>
-                    {Array.from({ length: left + 1 }, (_, i) => (
-                      <option key={i} value={i}>
-                        {i}
-                      </option>
-                    ))}
-                  </select>
+                  {l.unit === 'm' ? (
+                    <input
+                      className="money-input"
+                      aria-label={`Metres of ${l.productName} to return`}
+                      inputMode="decimal"
+                      disabled={left === 0}
+                      placeholder={`up to ${qtyNumber(left, 'm')}`}
+                      onChange={(e) => {
+                        const cm = metresToCm(e.target.value) ?? 0;
+                        setQty({ ...qty, [l.id]: Math.min(cm, left) });
+                      }}
+                    />
+                  ) : (
+                    <select aria-label={`Return quantity for ${l.productName}`} value={qty[l.id] ?? 0} disabled={left === 0} onChange={(e) => setQty({ ...qty, [l.id]: Number(e.target.value) })}>
+                      {Array.from({ length: left + 1 }, (_, i) => (
+                        <option key={i} value={i}>
+                          {i}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </td>
               </tr>
             );
