@@ -316,3 +316,23 @@ test('no internet: the counter keeps billing, then the bill uploads by itself', 
   await expect(page.getByText(/Offline ref: OFF-/)).toBeVisible();
   await expect(page.getByText('Meena')).toBeVisible();
 });
+
+test('stock by size and colour on the item page, and the owner downloads a backup', async ({ page }) => {
+  await signup(page);
+  await addProductWithStock(page, 'Grid Kurta', '700', '4');
+  await go(page, 'Products');
+  await page.getByRole('link', { name: 'Grid Kurta' }).first().click();
+  const grid = page.getByRole('table', { name: 'Stock by size and colour' });
+  await expect(grid).toBeVisible();
+  await expect(grid.getByRole('row').nth(1)).toContainText('4 pc');
+  await expect(grid.getByRole('row').nth(1)).toContainText('0 pc');
+
+  await go(page, 'Settings');
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download backup' }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^retail-book-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  const text = await (await file.createReadStream()).toArray();
+  const backup = JSON.parse(Buffer.concat(text as Buffer[]).toString('utf8'));
+  expect(backup.products[0].name).toBe('Grid Kurta');
+});

@@ -15,6 +15,7 @@ export function SettingsPage() {
           <StoresCard />
           <UsersCard />
           <BusinessCard />
+          <BackupCard />
         </>
       ) : null}
       <PasswordCard />
@@ -262,6 +263,21 @@ function PasswordCard() {
       >
         Change password
       </Button>
+    </div>
+  );
+}
+
+function BackupCard() {
+  return (
+    <div className="card">
+      <h2>Backup</h2>
+      <p className="muted">
+        Download every record of your business (items, stock, bills, customers, khata, suppliers, purchases) as one file to keep on your own computer or drive. It
+        never changes anything, and passwords are not included. Your data is also kept safe on our server; this copy is yours.
+      </p>
+      <a className="btn btn-secondary" href="/api/org/backup" download>
+        Download backup
+      </a>
     </div>
   );
 }

@@ -402,3 +402,9 @@ td.actions { white-space: nowrap; text-align: right; }
 .sync-wait { background: #e0f2fe; color: #075985; }
 .sync-bad { background: var(--danger-soft); color: var(--danger); }
 @media (max-width: 640px) { .sync-pill { font-size: 0.72rem; padding: 0.2rem 0.5rem; } }
+
+/* Size x colour stock grid */
+.grid-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.grid-head h2 { margin: 0; }
+.size-grid th[scope='row'] { text-align: left; font-weight: 600; }
+.size-grid td, .size-grid th { white-space: nowrap; }

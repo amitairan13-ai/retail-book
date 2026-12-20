@@ -21,7 +21,7 @@ export async function stockRoutes(app: FastifyInstance): Promise<void> {
            FROM variants v LEFT JOIN stock_levels s ON s.variant_id = v.id AND ($2::uuid IS NULL OR s.store_id = $2)
           WHERE v.org_id = $1 AND v.active GROUP BY v.id)
        SELECT v.id AS "variantId", p.name AS "productName", p.brand, v.size, v.colour, v.sku, v.barcode,
-              v.price_paise AS "pricePaise", v.mrp_paise AS "mrpPaise", v.reorder_level AS "reorderLevel", st.qty,
+              v.price_paise AS "pricePaise", v.mrp_paise AS "mrpPaise", v.reorder_level AS "reorderLevel", st.qty, p.unit,
               count(*) OVER() AS total
          FROM stock st JOIN variants v ON v.id = st.variant_id JOIN products p ON p.id = v.product_id
         WHERE p.active AND ($3 = '%%' OR p.name ILIKE $3 OR v.sku ILIKE $3 OR v.barcode ILIKE $3 OR p.brand ILIKE $3)
