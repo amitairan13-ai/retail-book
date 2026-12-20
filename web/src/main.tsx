@@ -4,6 +4,12 @@ import { BrowserRouter } from 'react-router-dom';
 import { SessionProvider } from './session';
 import { App } from './App';
 import { Loading } from './components/ui';
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/500.css';
+import '@fontsource/inter/600.css';
+import '@fontsource/inter/700.css';
+import '@fontsource/space-grotesk/500.css';
+import '@fontsource/space-grotesk/700.css';
 import './styles.css';
 
 // The admin console is a separate screen set with its own login; shops never download its code.

@@ -9,7 +9,8 @@ import { pctToBp } from '../../../server/src/gst';
 const GST_RATES = [0, 500, 1200, 1800, 300, 2800];
 
 export function ProductsPage() {
-  const { storeId, canManage } = useSession();
+  const { storeId, canManage, isOwner } = useSession();
+  const demo = useAction();
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const dq = useDebounced(q, 300);
@@ -17,7 +18,7 @@ export function ProductsPage() {
 
   return (
     <div>
-      <PageHead title="Products">
+      <PageHead title="Items & stock">
         {canManage ? (
           <>
             <Link className="btn btn-secondary" to="/labels">
@@ -36,7 +37,23 @@ export function ProductsPage() {
       {loading && !data ? (
         <Loading />
       ) : data?.products.length === 0 ? (
-        <Empty>{dq ? 'Nothing matches that search.' : 'No products yet. Add your first product to start billing.'}</Empty>
+        dq ? (
+          <Empty>Nothing matches that search.</Empty>
+        ) : (
+          <div className="empty empty-big">
+            <strong>No items yet</strong>
+            <span className="muted">Enter a supplier bill under Purchases → New purchase, or add an item here.</span>
+            {isOwner ? (
+              <>
+                <span className="muted">Just looking around? Fill the shop with sample sarees, shirts, kurtis, fabric and more.</span>
+                <Button busy={demo.busy} onClick={() => void demo.run(async () => { await post('/demo/load-items', { storeId }); await reload(); })}>
+                  Load demo items
+                </Button>
+                <Alert>{demo.error}</Alert>
+              </>
+            ) : null}
+          </div>
+        )
       ) : data ? (
         <>
           <div className="table-wrap">

@@ -16,6 +16,7 @@ export function SettingsPage() {
           <UsersCard />
           <BusinessCard />
           <BackupCard />
+          <DemoCard />
         </>
       ) : null}
       <PasswordCard />
@@ -278,6 +279,27 @@ function BackupCard() {
       <a className="btn btn-secondary" href="/api/org/backup" download>
         Download backup
       </a>
+    </div>
+  );
+}
+
+function DemoCard() {
+  const { storeId } = useSession();
+  const { busy, error, run } = useAction();
+  const [done, setDone] = useState<number | null>(null);
+  return (
+    <div className="card">
+      <h2>Demo items</h2>
+      <p className="muted">
+        Adds sample stock to this store so you can try billing: Banarasi and cotton sarees, formal shirts in 5 sizes and 4 colours, kurtis, cambric and voile fabric by the
+        metre, dupattas, jeans, kids t-shirts, bedsheets and a blazer at 18% GST. They come in through three supplier bills with prices set, exactly as you would do it.
+        Can be added once.
+      </p>
+      {done !== null ? <Alert kind="success">{done} demo items added with stock. Open Billing and search "shirt" or "saree".</Alert> : null}
+      <Alert>{error}</Alert>
+      <Button variant="secondary" busy={busy} onClick={() => void run(async () => setDone((await post('/demo/load-items', { storeId })).items))}>
+        Load demo items
+      </Button>
     </div>
   );
 }
