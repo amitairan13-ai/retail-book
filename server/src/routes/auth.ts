@@ -26,7 +26,10 @@ const signupSchema = z.object({
 
 const loginSchema = z.object({ mobile, password: z.string().min(1).max(128) });
 
-const authLimit = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
+// Brute-force guard on login/signup, per IP. AUTH_RATE_LIMIT only exists so browser tests can sign up many shops.
+const authMax = Number(process.env.AUTH_RATE_LIMIT) > 0 ? Number(process.env.AUTH_RATE_LIMIT) : 10;
+// Keyed by IP only, so sending made-up session cookies cannot dodge the limit.
+const authLimit = { config: { rateLimit: { max: authMax, timeWindow: '1 minute', keyGenerator: (req: { ip: string }) => 'auth:' + req.ip } } };
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   const secure = app.opts.isProduction;

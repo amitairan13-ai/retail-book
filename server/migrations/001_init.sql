@@ -81,7 +81,8 @@ CREATE TABLE variants (
   cost_paise bigint NOT NULL DEFAULT 0 CHECK (cost_paise >= 0),
   reorder_level integer NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
   active boolean NOT NULL DEFAULT true,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  -- clock_timestamp (not now()) so sizes added together keep the order they were entered in.
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   FOREIGN KEY (org_id, product_id) REFERENCES products(org_id, id),
   CHECK (price_paise <= mrp_paise),
   UNIQUE (org_id, barcode),

@@ -5,6 +5,8 @@ import { useSession, useStore } from '../session';
 import { Alert, Button, errorText, useAction, useDebounced } from '../components/ui';
 import { methodName, money, paiseToInput, rate, toPaise, variantLabel } from '../format';
 import { computeBill, type BillTotals, type GstMode } from '../../../server/src/gst';
+import { Icon } from '../components/Icon';
+import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
 
 interface CartItem {
   variantId: string;
@@ -75,6 +77,11 @@ export function BillingPage() {
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<any[]>([]);
   const [customer, setCustomer] = useState<{ id: string; name: string } | null | 'new'>(null);
+  const [camera, setCamera] = useState(false);
+  const mobileRef = useRef<HTMLInputElement>(null);
+  const payRef = useRef<HTMLHeadingElement>(null);
+  const completeRef = useRef<() => void>(() => {});
+  const payAllRef = useRef<(m: 'cash' | 'upi' | 'card') => void>(() => {});
   const scanRef = useRef<HTMLInputElement>(null);
   const sale = useAction();
   const debounced = useDebounced(search, 250);
@@ -85,6 +92,15 @@ export function BillingPage() {
       if (e.key === 'F2') {
         e.preventDefault();
         scanRef.current?.focus();
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        mobileRef.current?.focus();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        payAllRef.current('cash');
+      } else if (e.key === 'F9' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        completeRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -146,11 +162,7 @@ export function BillingPage() {
     });
   };
 
-  const onScan = async (e: FormEvent) => {
-    e.preventDefault();
-    const code = scan.trim();
-    if (!code) return;
-    setScan('');
+  const addByCode = async (code: string) => {
     setScanError(null);
     try {
       const r = await get(`/variants/lookup${qs({ code, storeId })}`);
@@ -158,7 +170,18 @@ export function BillingPage() {
     } catch (err) {
       setScanError(`${code}: ${errorText(err)}`);
     }
-    scanRef.current?.focus();
+  };
+
+  const onScan = async (e: FormEvent) => {
+    e.preventDefault();
+    const code = scan.trim();
+    if (!code) return;
+    setScan('');
+    await addByCode(code);
+    // Return to the scan box for the next item, but never steal focus if the cashier has
+    // already moved on (e.g. started typing the cash amount while the lookup was running).
+    const active = document.activeElement;
+    if (!active || active === document.body || active === scanRef.current) scanRef.current?.focus();
   };
 
   const updateItem = (id: string, patch: Partial<CartItem>) => setCart((c) => ({ ...c, items: c.items.map((i) => (i.variantId === id ? { ...i, ...patch } : i)) }));
@@ -226,6 +249,11 @@ export function BillingPage() {
       navigate(`/bills/${res.bill.id}?new=1`);
     });
 
+  completeRef.current = () => {
+    if (totals && remaining === 0 && paidOk) void completeSale();
+  };
+  payAllRef.current = (m) => totals && payAll(m);
+
   const clearCart = () => {
     if (cart.items.length === 0 || window.confirm('Clear this bill?')) setCart(emptyCart());
   };
@@ -238,12 +266,19 @@ export function BillingPage() {
             Scan barcode
           </label>
           <input id="scan" ref={scanRef} className="scan-input" placeholder="Scan barcode or type SKU, then Enter (F2)" value={scan} onChange={(e) => setScan(e.target.value)} autoComplete="off" />
-          <Button type="submit" variant="secondary">
+          {cameraScanSupported() ? (
+            <Button type="button" variant="secondary" onClick={() => setCamera(true)} aria-label="Scan with camera" title="Scan with camera">
+              <Icon name="camera" />
+            </Button>
+          ) : null}
+          <Button type="submit" variant="secondary" className="hide-sm">
             Add
           </Button>
         </form>
+        {camera ? <CameraScanner onCode={addByCode} onClose={() => { setCamera(false); scanRef.current?.focus(); }} /> : null}
         <Alert>{scanError}</Alert>
-        <div className="search-box">
+        <div className="search-box with-icon">
+          <Icon name="search" size={18} className="field-icon" />
           <label className="sr-only" htmlFor="item-search">
             Search items
           </label>
@@ -275,10 +310,15 @@ export function BillingPage() {
         </div>
 
         {cart.items.length === 0 ? (
-          <div className="empty">Scan an item to start a bill.</div>
+          <div className="empty empty-big">
+            <Icon name="scan" size={40} />
+            <strong>Scan an item to start a bill</strong>
+            <span className="muted">Use a barcode scanner, {cameraScanSupported() ? 'the camera button, ' : ''}or search by name.</span>
+            <span className="muted hide-sm small">Shortcuts: F2 scan · F4 customer · F8 all cash · F9 complete sale</span>
+          </div>
         ) : (
           <div className="table-wrap">
-            <table className="cart">
+            <table className="cart cart-cards">
               <thead>
                 <tr>
                   <th>Item</th>
@@ -295,15 +335,15 @@ export function BillingPage() {
                   const line = totals?.lines[k];
                   return (
                     <tr key={i.variantId}>
-                      <td>
-                        <div>{i.productName}</div>
+                      <td className="cell-item">
+                        <div className="item-name">{i.productName}</div>
                         <div className="muted small">
                           {variantLabel(i)} · {i.sku}
                           {i.qty > i.stock ? <span className="warn-text"> · only {i.stock} in stock</span> : null}
                         </div>
                       </td>
-                      <td className="num">{money(i.pricePaise)}</td>
-                      <td className="num">
+                      <td className="num" data-label="Price">{money(i.pricePaise)}</td>
+                      <td className="num cell-qty" data-label="Qty">
                         <div className="qty">
                           <button type="button" aria-label={`One less ${i.productName}`} onClick={() => (i.qty > 1 ? updateItem(i.variantId, { qty: i.qty - 1 }) : removeItem(i.variantId))}>
                             −
@@ -322,12 +362,12 @@ export function BillingPage() {
                           </button>
                         </div>
                       </td>
-                      <td className="num">
+                      <td className="num" data-label="Discount ₹">
                         <input className="money-input" aria-label={`Discount on ${i.productName}`} inputMode="decimal" value={i.discount} placeholder="0" onChange={(e) => updateItem(i.variantId, { discount: e.target.value })} />
                       </td>
-                      <td className="num small">{line ? rate(line.rateBp) : '–'}</td>
-                      <td className="num">{line ? money(line.net) : '–'}</td>
-                      <td>
+                      <td className="num small" data-label="GST">{line ? rate(line.rateBp) : '–'}</td>
+                      <td className="num cell-amount" data-label="Amount">{line ? money(line.net) : '–'}</td>
+                      <td className="cell-remove">
                         <button type="button" className="icon-btn" aria-label={`Remove ${i.productName}`} onClick={() => removeItem(i.variantId)}>
                           ×
                         </button>
@@ -346,7 +386,7 @@ export function BillingPage() {
         <div className="row2">
           <div className="field">
             <label htmlFor="cust-mobile">Mobile</label>
-            <input id="cust-mobile" inputMode="numeric" maxLength={10} placeholder="Optional" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} />
+            <input id="cust-mobile" ref={mobileRef} inputMode="numeric" maxLength={10} placeholder="Optional" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} />
           </div>
           <div className="field">
             <label htmlFor="cust-name">Name</label>
@@ -390,7 +430,7 @@ export function BillingPage() {
           <dd className="grand">{money(due)}</dd>
         </dl>
 
-        <h2>Payment</h2>
+        <h2 id="payment" ref={payRef}>Payment</h2>
         <div className="quick-pay">
           {(['cash', 'upi', 'card'] as const).map((m) => (
             <Button key={m} type="button" variant="secondary" disabled={!totals} onClick={() => payAll(m)}>
@@ -419,12 +459,28 @@ export function BillingPage() {
         ) : null}
         <Alert>{sale.error}</Alert>
         <Button className="wide big" busy={sale.busy} disabled={!totals || remaining !== 0 || !paidOk} onClick={() => void completeSale()}>
-          Complete sale {totals ? money(due) : ''}
+          Complete sale {totals ? money(due) : ''} <kbd className="hide-sm">F9</kbd>
         </Button>
         <Button className="wide" variant="ghost" onClick={clearCart} disabled={sale.busy}>
           Clear bill
         </Button>
       </aside>
+
+      {totals ? (
+        <div className="paybar no-print">
+          <div>
+            <div className="small muted">{cart.items.reduce((a, i) => a + i.qty, 0)} items · to pay</div>
+            <strong className="paybar-total">{money(due)}</strong>
+          </div>
+          {remaining === 0 && paidOk ? (
+            <Button busy={sale.busy} onClick={() => void completeSale()}>
+              Complete sale
+            </Button>
+          ) : (
+            <Button onClick={() => payRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Take payment</Button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

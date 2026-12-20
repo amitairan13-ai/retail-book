@@ -1,6 +1,6 @@
 // Minimal service worker: lets the app install on phones/tablets and open its screen
 // quickly. It never caches /api, so money and stock always come live from the server.
-const CACHE = 'retail-book-shell-v1';
+const CACHE = 'retail-book-shell-v2';
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/icon.svg'])).then(() => self.skipWaiting()));
 });

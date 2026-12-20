@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { get, qs } from '../api';
-import { useDebounced } from './ui';
+import { ApiError, get, qs } from '../api';
+import { errorText, useDebounced } from './ui';
 import { money, variantLabel } from '../format';
 
 /** Search box that returns an item (variant) when picked. Enter on an exact barcode picks it at once. */
@@ -43,8 +43,8 @@ export function ItemPicker({ storeId, onPick, placeholder = 'Scan or search an i
           try {
             const r = await get(`/variants/lookup${qs({ code, storeId })}`);
             pick(r.variant);
-          } catch {
-            setMsg(`No item with barcode ${code}. Pick from the list instead.`);
+          } catch (err) {
+            setMsg(err instanceof ApiError && err.status === 404 ? `No item with barcode ${code}. Pick from the list instead.` : errorText(err));
           }
         }}
       />

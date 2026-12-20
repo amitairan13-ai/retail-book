@@ -3,6 +3,13 @@ import { expect, test, type Page } from '@playwright/test';
 // Every run signs up a brand-new shop, so tests never depend on old data.
 const uniqueMobile = () => `9${String(Date.now()).slice(-9)}`;
 
+/** Opens a section from the sidebar (PC/tablet) or the bottom tabs / "More" sheet (phone). */
+async function go(page: Page, name: string) {
+  const link = page.getByRole('link', { name, exact: true }).first();
+  if (!(await link.isVisible())) await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('link', { name, exact: true }).first().click();
+}
+
 async function signup(page: Page) {
   const mobile = uniqueMobile();
   await page.goto('/signup');
@@ -19,7 +26,7 @@ async function signup(page: Page) {
 }
 
 async function addProductWithStock(page: Page, name: string, mrp: string, qty: string) {
-  await page.getByRole('link', { name: 'Products' }).click();
+  await go(page, 'Products');
   await page.getByRole('link', { name: 'Add product' }).click();
   await page.getByLabel('Product name').fill(name);
   await page.getByLabel('HSN code').fill('6211');
@@ -28,9 +35,10 @@ async function addProductWithStock(page: Page, name: string, mrp: string, qty: s
   await page.getByRole('button', { name: 'Make sizes and colours' }).click();
   await page.getByRole('button', { name: 'Save product' }).click();
   await expect(page.getByRole('heading', { name })).toBeVisible();
-  const barcode = (await page.locator('td.mono').first().textContent())!.trim();
+  // Sell the M size: its barcode is in the row whose first cell is "M".
+  const barcode = (await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'M', exact: true }) }).locator('td.mono').textContent())!.trim();
 
-  await page.getByRole('link', { name: 'Purchases' }).click();
+  await go(page, 'Purchases');
   await page.getByRole('link', { name: 'Receive goods' }).click();
   const finder = page.getByLabel('Find item');
   await finder.fill(barcode);
@@ -46,7 +54,7 @@ test('owner sets up a shop, sells, takes a return and sees reports', async ({ pa
   await signup(page);
   const barcode = await addProductWithStock(page, 'Cotton Kurta', '999', '5');
 
-  await page.getByRole('link', { name: 'Billing' }).click();
+  await go(page, 'Billing');
   const scan = page.getByPlaceholder(/Scan barcode/);
   await scan.fill(barcode);
   await scan.press('Enter');
@@ -71,18 +79,18 @@ test('owner sets up a shop, sells, takes a return and sees reports', async ({ pa
   await page.getByRole('button', { name: 'Confirm return' }).click();
   await expect(page.getByText(/E2E\/CN\d{4}\/1/)).toBeVisible();
 
-  await page.getByRole('link', { name: 'Reports' }).click();
+  await go(page, 'Reports');
   await expect(page.locator('.stat').filter({ hasText: 'Net sales' })).toContainText('₹999');
   await expect(page.locator('.stat').filter({ hasText: 'Bills' })).toContainText('1');
 
-  await page.getByRole('link', { name: 'Stock' }).click();
+  await go(page, 'Stock');
   await expect(page.getByRole('row', { name: /Cotton Kurta M/ })).toContainText('4');
 });
 
 test('double-clicking "Complete sale" makes only one bill, and the cart survives a reload', async ({ page }) => {
   await signup(page);
   const barcode = await addProductWithStock(page, 'Linen Shirt', '1499', '3');
-  await page.getByRole('link', { name: 'Billing' }).click();
+  await go(page, 'Billing');
   const scan = page.getByPlaceholder(/Scan barcode/);
   await scan.fill(barcode);
   await scan.press('Enter');
@@ -95,14 +103,14 @@ test('double-clicking "Complete sale" makes only one bill, and the cart survives
   await page.getByRole('button', { name: /Complete sale/ }).dblclick();
   await expect(page.getByText(/Sale complete/)).toBeVisible();
 
-  await page.getByRole('link', { name: 'Bills' }).click();
+  await go(page, 'Bills');
   await expect(page.locator('tbody tr')).toHaveCount(1);
 });
 
 test('billing blocks a sale with wrong payment and explains why', async ({ page }) => {
   await signup(page);
   const barcode = await addProductWithStock(page, 'Silk Saree', '5499', '1');
-  await page.getByRole('link', { name: 'Billing' }).click();
+  await go(page, 'Billing');
   const scan = page.getByPlaceholder(/Scan barcode/);
   await scan.fill(barcode);
   await scan.press('Enter');
@@ -114,9 +122,30 @@ test('billing blocks a sale with wrong payment and explains why', async ({ page 
   await expect(page.getByText(/NOPE-404: .*not found/)).toBeVisible();
 });
 
-test('billing screen fits a shop tablet @tablet', async ({ page }) => {
+test('billing screen fits the screen on PC and tablet @tablet', async ({ page }) => {
   await signup(page);
   await expect(page.getByRole('button', { name: /Complete sale/ })).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  expect(overflow).toBe(false);
+  // The payment panel must sit fully on screen, never cut off at the right edge.
+  const box = await page.locator('.billing-side').boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test('phone: bottom tabs, card cart and pay bar @phone', async ({ page }) => {
+  await signup(page);
+  const barcode = await addProductWithStock(page, 'Kids T-Shirt', '499', '2');
+  await go(page, 'Billing');
+  const scan = page.getByPlaceholder(/Scan barcode/);
+  await scan.fill(barcode);
+  await scan.press('Enter');
+  await expect(page.locator('.paybar')).toContainText('₹499.00');
+  await page.locator('.paybar').getByRole('button', { name: 'Take payment' }).click();
+  await page.getByRole('button', { name: 'All UPI' }).click();
+  await page.locator('.paybar').getByRole('button', { name: 'Complete sale' }).click();
+  await expect(page.getByText(/Sale complete/)).toBeVisible();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'More' }).getByRole('link', { name: 'Reports' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   expect(overflow).toBe(false);
 });

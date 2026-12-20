@@ -21,6 +21,18 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
 
   return (
     <div className="auth">
+      <aside className="auth-hero" aria-hidden>
+        <div className="brand auth-brand light">
+          <img src="/icon.svg" alt="" width={40} height={40} />
+          <span>Retail Book</span>
+        </div>
+        <h2>Billing, GST and stock for clothing shops</h2>
+        <ul>
+          <li>Fast barcode billing with GST worked out for you</li>
+          <li>Stock across all your stores, always in sync</li>
+          <li>Works on PC, tablet and phone</li>
+        </ul>
+      </aside>
       <form className="card auth-card" onSubmit={submit} noValidate>
         <div className="brand auth-brand">
           <img src="/icon.svg" alt="" width={40} height={40} />

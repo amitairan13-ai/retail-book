@@ -14,7 +14,8 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] }, grepInvert: /@phone/ },
+    { name: 'phone', use: { ...devices['Pixel 7'] }, grep: /@phone/ },
     { name: 'tablet', use: { ...devices['Galaxy Tab S4'], browserName: 'chromium' }, grep: /@tablet/ },
   ],
   webServer: {
@@ -23,6 +24,6 @@ export default defineConfig({
     url: `http://localhost:${port}/api/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
-    env: { PORT: String(port), NODE_ENV: 'development' },
+    env: { PORT: String(port), NODE_ENV: 'development', AUTH_RATE_LIMIT: '200' },
   },
 });

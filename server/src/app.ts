@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
@@ -83,7 +84,17 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     hsts: opts.isProduction ? undefined : false,
   });
   if (opts.rateLimit !== false) {
-    await app.register(rateLimit, { global: true, max: 600, timeWindow: '1 minute' });
+    // Limit per logged-in session, not per IP: a busy store has several tills behind one
+    // shop Wi-Fi (one IP), and they must never block each other. Anonymous calls go by IP.
+    await app.register(rateLimit, {
+      global: true,
+      max: 1200,
+      timeWindow: '1 minute',
+      keyGenerator: (req) => {
+        const raw = req.headers.cookie?.match(/(?:^|;\s*)rb_session=([^;]+)/)?.[1];
+        return raw ? 's:' + createHash('sha256').update(raw).digest('hex').slice(0, 32) : 'ip:' + req.ip;
+      },
+    });
   }
 
   app.decorateRequest('user', undefined);

@@ -11,6 +11,7 @@ billing with GST, stock across stores, customers and reports.
 - **Stock**: per store, receiving goods from suppliers, transfers between stores (sent, then received), stock-take, low-stock list, full history of every change.
 - **Customers**: found by mobile number, with purchase history and open store credit.
 - **Reports**: daily sales, money collected by payment type, stores compared, GST summary by rate and HSN (CSV for your CA), best sellers, stock that hasn't sold in 60 days.
+- **Works on PC, tablet and phone**: sidebar and keyboard shortcuts on PC (F2 scan, F4 customer, F8 all cash, F9 complete sale), icon rail on tablets, bottom tabs with a sticky pay bar on phones. Phone camera can scan barcodes (Chrome/Edge). "Install app" puts it on the desktop or home screen as its own window.
 - **Staff roles**: owner (everything), store manager (their store: stock, returns, reports), cashier (billing).
 
 ## How it is kept robust

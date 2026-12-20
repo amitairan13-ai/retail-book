@@ -4,6 +4,7 @@ import { get, newKey, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { dateTime, methodName, money, rate, todayIst } from '../format';
+import { Icon } from '../components/Icon';
 
 export function BillsPage() {
   const { storeId } = useSession();
@@ -189,17 +190,21 @@ export function BillDetailPage() {
     <div>
       <PageHead title={`Bill ${b.invoiceNo}`}>
         <Button variant="secondary" onClick={() => window.print()}>
-          Print
+          <Icon name="printer" size={18} /> Print
         </Button>
         <a className="btn btn-secondary" href={wa} target="_blank" rel="noopener noreferrer">
-          Send on WhatsApp
+          <Icon name="whatsapp" size={18} /> WhatsApp
         </a>
         {canReturn ? (
           <Button variant="secondary" onClick={() => setReturning(true)}>
-            Return / exchange
+            <Icon name="undo" size={18} /> Return / exchange
           </Button>
         ) : null}
-        {isNew ? <Button onClick={() => navigate('/billing')}>New bill</Button> : null}
+        {isNew ? (
+          <Button onClick={() => navigate('/billing')}>
+            <Icon name="plus" size={18} /> New bill
+          </Button>
+        ) : null}
       </PageHead>
       {isNew ? <Alert kind="success">Sale complete. {money(b.totalPaise)} collected.</Alert> : null}
       <div className="bill-layout">
