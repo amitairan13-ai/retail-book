@@ -11,6 +11,8 @@ import { BillsPage, BillDetailPage } from './pages/Bills';
 import { ProductsPage, ProductDetailPage, NewProductPage } from './pages/Products';
 import { StockPage } from './pages/Stock';
 import { PurchasesPage, NewPurchasePage } from './pages/Purchases';
+import { NewPurchaseBillPage, PurchaseBillPage } from './pages/PurchaseBill';
+import { SuppliersPage, SupplierLedgerPage } from './pages/Suppliers';
 import { TransfersPage, NewTransferPage } from './pages/Transfers';
 import { CustomersPage, CustomerDetailPage } from './pages/Customers';
 import { KhataPage } from './pages/Khata';
@@ -38,6 +40,7 @@ const NAV: { group: string; items: { to: string; label: string; icon: string; ro
       { to: '/products', label: 'Products', icon: 'products', roles: ALL },
       { to: '/stock', label: 'Stock', icon: 'stock', roles: MGR },
       { to: '/purchases', label: 'Purchases', icon: 'purchases', roles: MGR },
+      { to: '/suppliers', label: 'Suppliers', icon: 'customers', roles: MGR },
       { to: '/transfers', label: 'Transfers', icon: 'transfers', roles: MGR },
     ],
   },
@@ -172,7 +175,11 @@ export function App() {
             <Route path="/labels" element={<LabelsPage />} />
             <Route path="/stock" element={<StockPage />} />
             <Route path="/purchases" element={<PurchasesPage />} />
-            <Route path="/purchases/new" element={<NewPurchasePage />} />
+            <Route path="/purchases/new" element={<NewPurchaseBillPage />} />
+            <Route path="/purchases/restock" element={<NewPurchasePage />} />
+            <Route path="/purchases/:id" element={<PurchaseBillPage />} />
+            <Route path="/suppliers" element={<SuppliersPage />} />
+            <Route path="/suppliers/:id" element={<SupplierLedgerPage />} />
             <Route path="/transfers" element={<TransfersPage />} />
             <Route path="/transfers/new" element={<NewTransferPage />} />
             <Route path="/khata" element={<KhataPage />} />

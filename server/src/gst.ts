@@ -194,6 +194,68 @@ export function computeBill(lines: LineInput[], opts: BillOptions): BillTotals {
   };
 }
 
+export interface PurchaseLineInput {
+  /** Pieces, or centimetres for metre items. */
+  qty: number;
+  unit: Unit;
+  /** Supplier's rate per piece / per metre, before GST. */
+  ratePaise: number;
+  gstRateBp: number;
+}
+
+export interface PurchaseTotals {
+  lines: { gross: number; net: number; gst: number; costPaise: number }[];
+  gross: number;
+  discount: number;
+  net: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  gst: number;
+  roundOff: number;
+  total: number;
+}
+
+/**
+ * A supplier's bill, as the spec defines it: gross per line, bill discount % off each line, GST on the net,
+ * total rounded to the rupee. Supplier in another state: IGST. Cost of one piece / metre = rate x (1 - discount%).
+ */
+export function computePurchase(lines: PurchaseLineInput[], discountBp: number, interState: boolean): PurchaseTotals {
+  if (lines.length === 0) throw new Error('purchase has no lines');
+  if (!Number.isInteger(discountBp) || discountBp < 0 || discountBp > 10_000) throw new Error('discount must be between 0% and 100%');
+  const out = lines.map((l) => {
+    if (!Number.isSafeInteger(l.qty) || l.qty <= 0) throw new Error('quantity must be more than zero');
+    if (l.unit === 'pc' && l.qty > 1_000_000) throw new Error('quantity too large');
+    assertPaise(l.ratePaise);
+    if (!Number.isInteger(l.gstRateBp) || l.gstRateBp < 0 || l.gstRateBp > 10_000) throw new Error('invalid GST rate');
+    const div = UNIT_DIVISOR[l.unit];
+    const gross = mulDivRound(l.qty, l.ratePaise, div);
+    const net = mulDivRound(gross, 10_000 - discountBp, 10_000);
+    const gst = mulDivRound(net, l.gstRateBp, 10_000);
+    return { gross, net, gst, costPaise: mulDivRound(l.ratePaise, 10_000 - discountBp, 10_000) };
+  });
+  const gross = out.reduce((a, l) => a + l.gross, 0);
+  const net = out.reduce((a, l) => a + l.net, 0);
+  const gst = out.reduce((a, l) => a + l.gst, 0);
+  const { total, roundOff } = roundToRupee(net + gst);
+  const cgst = interState ? 0 : Math.floor(gst / 2);
+  return { lines: out, gross, discount: gross - net, net, cgst, sgst: interState ? 0 : gst - cgst, igst: interState ? gst : 0, gst, roundOff, total };
+}
+
+/** What the owner earns on one piece sold at the max discount: selling price after discount, without GST, minus cost. */
+export function earningPerUnit(pricePaise: number, maxDiscountBp: number, gstRateBp: number, costPaise: number, taxMode: TaxMode): { sellsAt: number; beforeGst: number; earn: number } {
+  const sellsAt = mulDivRound(pricePaise, 10_000 - maxDiscountBp, 10_000);
+  const beforeGst = taxMode === 'incl' ? mulDivRound(sellsAt, 10_000, 10_000 + gstRateBp) : sellsAt;
+  return { sellsAt, beforeGst, earn: beforeGst - costPaise };
+}
+
+/** "Same markup on cost for all": cost + markup%, plus GST when tag prices include it, rounded up to the next Rs 10. */
+export function priceFromMarkup(costPaise: number, markupBp: number, gstRateBp: number, taxMode: TaxMode): number {
+  let p = mulDivRound(costPaise, 10_000 + markupBp, 10_000);
+  if (taxMode === 'incl') p = mulDivRound(p, 10_000 + gstRateBp, 10_000);
+  return Math.ceil(p / 1000) * 1000;
+}
+
 /** "5.5" or "5" (percent as typed) -> basis points. null if invalid or outside 0..100. */
 export function pctToBp(input: string): number | null {
   const s = input.replace(/[%\s]/g, '');

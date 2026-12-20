@@ -4,22 +4,42 @@ import JsBarcode from 'jsbarcode';
 import { get, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, PageHead, useDebounced, useLoad } from '../components/ui';
-import { money, variantLabel } from '../format';
+import { money, qtyText, variantLabel } from '../format';
 
-function Barcode({ value }: { value: string }) {
+type Layout = 'roll' | 'a4';
+
+function Barcode({ value, compact }: { value: string; compact: boolean }) {
   const ref = useRef<SVGSVGElement>(null);
   const [bad, setBad] = useState(false);
   useEffect(() => {
     if (!ref.current) return;
     try {
-      JsBarcode(ref.current, value, { format: 'CODE128', height: 36, width: 1.4, fontSize: 11, margin: 0, displayValue: true });
+      // Code 128 set B, as the spec asks: every scanner reads it, and our barcodes are numeric.
+      JsBarcode(ref.current, value, { format: 'CODE128B', height: compact ? 28 : 36, width: compact ? 1.2 : 1.4, fontSize: compact ? 10 : 11, margin: 0, displayValue: true });
       setBad(false);
     } catch {
       setBad(true);
     }
-  }, [value]);
+  }, [value, compact]);
   return bad ? <span className="warn-text">Cannot draw {value}</span> : <svg ref={ref} role="img" aria-label={`Barcode ${value}`} />;
 }
+
+interface LabelItem {
+  id: string;
+  productName: string;
+  size?: string;
+  colour?: string;
+  variant?: string;
+  barcode: string;
+  unit: 'pc' | 'm';
+  pricePaise: number;
+  mrpPaise: number;
+  stockHere: number;
+  suggested: number;
+}
+
+/** One label per piece; one label per fabric roll (a metre line is one roll). */
+const suggestedCount = (unit: 'pc' | 'm', qty: number) => (unit === 'm' ? (qty > 0 ? 1 : 0) : Math.max(0, qty));
 
 export function LabelsPage() {
   const { me, storeId } = useSession();
@@ -27,27 +47,66 @@ export function LabelsPage() {
   const [q, setQ] = useState('');
   const dq = useDebounced(q, 300);
   const productId = params.get('product');
+  const purchaseId = params.get('purchase');
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [picked, setPicked] = useState<Record<string, any>>({});
+  const [picked, setPicked] = useState<Record<string, LabelItem>>({});
+  const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem('rb.labelLayout') === 'a4' ? 'a4' : 'roll'));
+  const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
 
-  const { data, error, reload } = useLoad(async () => {
+  const { data, error, reload } = useLoad(async (): Promise<LabelItem[]> => {
+    if (purchaseId && !dq) {
+      const r = await get(`/purchase-bills/${purchaseId}`);
+      const byVariant = new Map<string, LabelItem>();
+      for (const l of r.purchase.lines) {
+        const prev = byVariant.get(l.variantId);
+        const n = suggestedCount(l.unit, l.qty);
+        if (prev) prev.suggested += n;
+        else byVariant.set(l.variantId, { id: l.variantId, productName: l.name, variant: l.variant, barcode: l.barcode, unit: l.unit, pricePaise: l.pricePaise, mrpPaise: l.mrpPaise, stockHere: l.qty, suggested: n });
+      }
+      return [...byVariant.values()];
+    }
     if (productId && !dq) {
       const r = await get(`/products/${productId}`);
-      return r.product.variants.map((v: any) => ({ ...v, productName: r.product.name, stockHere: v.stock.find((s: any) => s.storeId === storeId)?.qty ?? 0 }));
+      return r.product.variants.map((v: any) => {
+        const stockHere = v.stock.find((s: any) => s.storeId === storeId)?.qty ?? 0;
+        return { ...v, productName: r.product.name, unit: r.product.unit ?? 'pc', stockHere, suggested: suggestedCount(r.product.unit ?? 'pc', stockHere) };
+      });
     }
     if (dq.trim().length < 2) return [];
     const r = await get(`/variants/search${qs({ q: dq.trim(), storeId })}`);
-    return r.variants.map((v: any) => ({ ...v, stockHere: v.stock }));
-  }, [productId, dq, storeId]);
+    return r.variants.map((v: any) => ({ ...v, unit: v.unit ?? 'pc', stockHere: v.stock, suggested: suggestedCount(v.unit ?? 'pc', v.stock) }));
+  }, [productId, purchaseId, dq, storeId]);
 
-  const setCount = (v: any, n: number) => {
-    setCounts({ ...counts, [v.id]: n });
-    setPicked({ ...picked, [v.id]: v });
+  // Coming from a purchase: fill the counts straight away (one per piece, one per roll).
+  const filledFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!purchaseId || dq || !data || filledFor.current === purchaseId) return;
+    filledFor.current = purchaseId;
+    setCounts(Object.fromEntries(data.map((v) => [v.id, Math.min(500, v.suggested)])));
+    setPicked(Object.fromEntries(data.map((v) => [v.id, v])));
+  }, [purchaseId, dq, data]);
+
+  const setCount = (v: LabelItem, n: number) => {
+    setCounts((c) => ({ ...c, [v.id]: n }));
+    setPicked((p) => ({ ...p, [v.id]: v }));
   };
-  const labels = Object.entries(counts).flatMap(([id, n]) => Array.from({ length: Math.min(n, 500) }, () => picked[id]));
+  const labels = Object.entries(counts).flatMap(([id, n]) => (picked[id] ? Array.from({ length: Math.min(n, 500) }, () => picked[id]!) : []));
+  const unpriced = labels.some((v) => !v.pricePaise);
+  const chooseLayout = (l: Layout) => {
+    localStorage.setItem('rb.labelLayout', l);
+    setLayout(l);
+  };
+  const name = (v: LabelItem) => `${v.productName} ${v.variant ?? variantLabel(v)}`.trim();
+  const priceText = (v: LabelItem) => {
+    const p = v.pricePaise || v.mrpPaise;
+    if (!p) return 'Price not set';
+    const per = v.unit === 'm' ? ' /m' : '';
+    return taxMode === 'incl' ? `MRP ${money(Math.max(p, v.mrpPaise || 0))}${per}` : `${money(p)}${per} + GST`;
+  };
 
   return (
     <div>
+      {layout === 'roll' ? <style>{'@media print { @page { size: 50mm 25mm; margin: 0; } }'}</style> : null}
       <PageHead title="Print barcode labels">
         <Button disabled={!labels.length} onClick={() => window.print()}>
           Print {labels.length} labels
@@ -56,8 +115,17 @@ export function LabelsPage() {
       <div className="no-print">
         <div className="filters">
           <input aria-label="Search items" placeholder="Search items to label" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="seg" role="group" aria-label="Label paper">
+            <button type="button" className={layout === 'roll' ? 'on' : ''} aria-pressed={layout === 'roll'} onClick={() => chooseLayout('roll')}>
+              Label roll 50×25 mm
+            </button>
+            <button type="button" className={layout === 'a4' ? 'on' : ''} aria-pressed={layout === 'a4'} onClick={() => chooseLayout('a4')}>
+              A4 sheet
+            </button>
+          </div>
         </div>
         <Alert onRetry={reload}>{error}</Alert>
+        {unpriced ? <Alert kind="warn">Some items have no selling price yet. Set it first so the label shows the price.</Alert> : null}
         {data && data.length ? (
           <div className="table-wrap">
             <table>
@@ -65,22 +133,23 @@ export function LabelsPage() {
                 <tr>
                   <th>Item</th>
                   <th>Barcode</th>
-                  <th className="num">Stock here</th>
+                  <th className="num">{purchaseId && !dq ? 'Received' : 'Stock here'}</th>
                   <th className="num">Labels</th>
                 </tr>
               </thead>
               <tbody>
-                {data.map((v: any) => (
+                {data.map((v) => (
                   <tr key={v.id}>
                     <td>
-                      {v.productName} <span className="muted">{variantLabel(v)}</span>
+                      {v.productName} <span className="muted">{v.variant ?? variantLabel(v)}</span>
+                      {v.unit === 'm' ? <div className="muted small">Fabric: one label per roll</div> : null}
                     </td>
                     <td className="mono">{v.barcode}</td>
-                    <td className="num">{v.stockHere}</td>
+                    <td className="num">{qtyText(Number(v.stockHere) || 0, v.unit)}</td>
                     <td className="num">
-                      <input className="money-input" aria-label={`Labels for ${v.productName} ${variantLabel(v)}`} inputMode="numeric" value={counts[v.id] ?? ''} placeholder="0" onChange={(e) => setCount(v, Math.min(500, Number(e.target.value.replace(/\D/g, '')) || 0))} />
-                      <button className="link" onClick={() => setCount(v, Math.max(0, Number(v.stockHere) || 0))}>
-                        = stock
+                      <input className="money-input" aria-label={`Labels for ${name(v)}`} inputMode="numeric" value={counts[v.id] ?? ''} placeholder="0" onChange={(e) => setCount(v, Math.min(500, Number(e.target.value.replace(/\D/g, '')) || 0))} />
+                      <button className="link" onClick={() => setCount(v, Math.min(500, v.suggested))}>
+                        {v.unit === 'm' ? '= 1 roll' : purchaseId && !dq ? '= received' : '= stock'}
                       </button>
                     </td>
                   </tr>
@@ -91,17 +160,21 @@ export function LabelsPage() {
         ) : (
           <Empty>Search for items, then enter how many labels you need.</Empty>
         )}
-        <p className="muted">Labels print on A4 in a 3-column grid. Use the printer's "actual size" setting.</p>
+        <p className="muted">
+          {layout === 'roll'
+            ? 'Prints one 50×25 mm label per page for thermal label printers. Set the printer paper to 50×25 mm and scale to 100%.'
+            : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}
+        </p>
       </div>
-      <div className="labels print-only-area">
+      <div className={`labels print-only-area ${layout === 'roll' ? 'labels-roll' : ''}`}>
         {labels.map((v, i) => (
           <div className="label" key={i}>
             <div className="label-shop">{me?.org.name}</div>
-            <div className="label-name">
-              {v.productName} {variantLabel(v)}
+            <div className="label-name">{name(v)}</div>
+            <Barcode value={v.barcode} compact={layout === 'roll'} />
+            <div className="label-price">
+              {priceText(v)} {taxMode === 'incl' && (v.pricePaise || v.mrpPaise) ? <span className="small">(incl. of all taxes)</span> : null}
             </div>
-            <Barcode value={v.barcode} />
-            <div className="label-price">MRP {money(v.mrpPaise)} <span className="small">(incl. of all taxes)</span></div>
           </div>
         ))}
       </div>

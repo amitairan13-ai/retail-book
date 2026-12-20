@@ -39,7 +39,7 @@ async function addProductWithStock(page: Page, name: string, mrp: string, qty: s
   const barcode = (await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'M', exact: true }) }).locator('td.mono').textContent())!.trim();
 
   await go(page, 'Purchases');
-  await page.getByRole('link', { name: 'Receive goods' }).click();
+  await page.getByRole('link', { name: 'Quick restock' }).click();
   const finder = page.getByLabel('Find item');
   await finder.fill(barcode);
   await finder.press('Enter');
@@ -165,7 +165,7 @@ test('fabric by the metre, % discount and udhaar on khata, then collect it', asy
   await expect(page.getByRole('heading', { name: 'Cambric cotton' })).toBeVisible();
   const barcode = (await page.locator('td.mono').first().textContent())!.trim();
   await go(page, 'Purchases');
-  await page.getByRole('link', { name: 'Receive goods' }).click();
+  await page.getByRole('link', { name: 'Quick restock' }).click();
   await page.getByLabel('Find item').fill(barcode);
   await page.getByLabel('Find item').press('Enter');
   await page.getByLabel('Quantity').fill('60');
@@ -216,4 +216,65 @@ test('hold a bill, serve the next customer, resume it', async ({ page }) => {
   await page.getByRole('button', { name: 'Bills on hold (1)' }).click();
   await page.getByRole('button', { name: 'Resume' }).click();
   await expect(page.getByLabel('Quantity of Dupatta')).toHaveValue('1');
+});
+
+test('purchase bill from another-state supplier: IGST, 2% discount, matches ₹39,411, prices and labels', async ({ page }) => {
+  page.on('dialog', (d) => void d.accept());
+  await signup(page);
+  await go(page, 'Purchases');
+  await page.getByRole('link', { name: 'New purchase' }).click();
+
+  await page.getByRole('button', { name: '+ New supplier' }).click();
+  const dlg = page.getByRole('dialog');
+  await dlg.getByLabel('Supplier name').fill('Surat Silk Mills');
+  await dlg.getByLabel('State').selectOption('24');
+  await dlg.getByLabel('GST rate on their goods').selectOption('500');
+  await dlg.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Other state → IGST')).toBeVisible();
+  await page.getByLabel("Their bill no.").fill('SSM/881');
+
+  const row = (n: number) => ({
+    name: page.getByLabel('Item name').nth(n - 1),
+    variant: page.getByLabel(`Size, colour or design, row ${n}`),
+    hsn: page.getByLabel(`HSN, row ${n}`),
+    qty: page.getByLabel(`Quantity, row ${n}`),
+    rate: page.getByLabel(`Rate before GST, row ${n}`),
+  });
+  const fill = async (n: number, name: string, variant: string, hsn: string, qty: string, rate: string, metre = false) => {
+    const r = row(n);
+    await r.name.fill(name);
+    await r.variant.fill(variant);
+    if (metre) await page.getByRole('group', { name: `Sold by, row ${n}` }).getByRole('button', { name: 'Metre' }).click();
+    await r.hsn.fill(hsn);
+    await r.qty.fill(qty);
+    await r.rate.fill(rate);
+  };
+  await fill(1, 'Rayon kurti', 'M Blue', '6204', '40', '500');
+  await fill(2, 'Rayon kurti', 'L Blue', '6204', '30', '420');
+  await fill(3, 'Cotton cambric', 'White', '5208', '60', '95', true);
+
+  await page.getByRole('group', { name: 'Discount on this bill' }).getByRole('button', { name: 'Yes' }).click();
+  await page.getByLabel('Discount % as on the bill').fill('2');
+  await page.getByLabel('Total printed on their bill ₹').fill('39411');
+  await expect(page.getByText("✓ Matches the supplier's bill")).toBeVisible();
+  await expect(page.locator('dd.grand')).toHaveText('₹39,411.00');
+
+  await page.getByRole('button', { name: 'Save purchase' }).click();
+  await expect(page.getByRole('heading', { name: 'Add these to stock?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Yes, add to stock' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Set selling price & discount' })).toBeVisible();
+  await page.getByLabel('Same markup on cost for all %').fill('50');
+  await page.getByRole('button', { name: 'Apply to all' }).click();
+  // Cost 490 (500 less 2%) + 50% = 735 before GST; 5% GST = 771.75 -> rounded up to ₹780.
+  await expect(page.getByLabel('Selling price of Rayon kurti M Blue')).toHaveValue('780');
+  await page.getByRole('button', { name: 'Save prices & print labels' }).click();
+
+  // 40 + 30 pieces get a label each; the fabric roll gets one.
+  await expect(page.getByRole('heading', { name: 'Print barcode labels' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Print 71 labels' })).toBeVisible();
+
+  await go(page, 'Purchases');
+  await expect(page.getByRole('link', { name: 'P-1' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: '70 pc + 60.00 m' })).toBeVisible();
 });

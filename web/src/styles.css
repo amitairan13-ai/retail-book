@@ -291,6 +291,12 @@ td.actions { white-space: nowrap; text-align: right; }
   .print-area { width: 76mm; font-size: 9pt; }
   .labels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2mm; }
   .label { border: 0; }
+  .labels.labels-roll { display: block; }
+  .labels-roll .label { width: 50mm; height: 25mm; padding: 1mm 1.5mm; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; break-after: page; page-break-after: always; }
+  .labels-roll .label:last-child { break-after: auto; page-break-after: auto; }
+  .labels-roll .label-shop, .labels-roll .label-name { font-size: 7pt; line-height: 1.1; }
+  .labels-roll .label-price { font-size: 8pt; line-height: 1.1; }
+  .labels-roll .label svg { max-height: 12mm; }
 }
 
 /* Admin console: dark header so it is never mistaken for a shop screen */
@@ -373,3 +379,19 @@ td.actions { white-space: nowrap; text-align: right; }
 .taxmode-card input { width: auto; min-height: 0; align-self: flex-start; }
 .taxmode-card .totals .grand { font-size: 1rem; }
 .label-text { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+
+/* Purchase flow */
+.purchase-head { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem; align-items: start; }
+.ledger-chip { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.6rem 0.75rem; border-radius: 10px; background: var(--surface-2, #f1f5f9); border: 1px solid var(--border); min-height: 3.2rem; }
+.purchase-lines input, .purchase-lines select { width: 100%; min-width: 4.5rem; }
+.purchase-lines td:first-child input { min-width: 11rem; }
+.purchase-foot { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+@media (max-width: 860px) { .purchase-foot { grid-template-columns: 1fr; } }
+.card.attention { outline: 2px solid var(--accent); outline-offset: 2px; }
+.big-seg button { min-width: 6rem; min-height: 2.75rem; font-size: 1.05rem; }
+.confirm-list { list-style: none; padding: 0; margin: 0 0 0.75rem; max-height: 45vh; overflow: auto; }
+.confirm-list li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
+.markup-row { display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.markup-row > :first-child { flex: 0 1 260px; }
+.danger-text { color: var(--danger, #b91c1c); }
+.card.narrow { max-width: 420px; margin-left: auto; }

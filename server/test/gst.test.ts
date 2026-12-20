@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, amountInWords, computeBill, mulDivRound, pctToBp, roundToRupee, splitInclusive, type LineInput } from '../src/gst.js';
+import { allocate, amountInWords, computeBill, computePurchase, earningPerUnit, mulDivRound, priceFromMarkup, pctToBp, roundToRupee, splitInclusive, type LineInput } from '../src/gst.js';
 import { financialYear, istDate, istRange } from '../src/dates.js';
 
 describe('splitInclusive', () => {
@@ -131,6 +131,53 @@ describe('computeBill: spec test cases', () => {
   });
 });
 
+describe('computePurchase: spec test cases', () => {
+  it('shirt 40 x 500, kurti 30 x 420, fabric 60 m x 95, 5%, 2% discount, other state', () => {
+    const p = computePurchase(
+      [
+        { qty: 40, unit: 'pc', ratePaise: 50_000, gstRateBp: 500 },
+        { qty: 30, unit: 'pc', ratePaise: 42_000, gstRateBp: 500 },
+        { qty: 6_000, unit: 'm', ratePaise: 9_500, gstRateBp: 500 },
+      ],
+      200,
+      true,
+    );
+    expect(p.gross).toBe(3_830_000);
+    expect(p.discount).toBe(76_600);
+    expect(p.net).toBe(3_753_400);
+    expect(p.igst).toBe(187_670);
+    expect(p.cgst + p.sgst).toBe(0);
+    expect(p.roundOff).toBe(30);
+    expect(p.total).toBe(3_941_100);
+    expect(p.lines.map((l) => l.costPaise)).toEqual([49_000, 41_160, 9_310]);
+  });
+
+  it('two sarees from one supplier: 5 x 100 and 5 x 500, 5%, 2% discount -> 3,087', () => {
+    const p = computePurchase(
+      [
+        { qty: 5, unit: 'pc', ratePaise: 10_000, gstRateBp: 500 },
+        { qty: 5, unit: 'pc', ratePaise: 50_000, gstRateBp: 500 },
+      ],
+      200,
+      false,
+    );
+    expect(p.total).toBe(308_700);
+    expect(p.cgst + p.sgst).toBe(p.gst);
+  });
+
+  it('earning: cost 490, price 1,200 incl 5%, max disc 5% -> earns 595.71', () => {
+    const e = earningPerUnit(120_000, 500, 500, 49_000, 'incl');
+    expect(e.sellsAt).toBe(114_000);
+    expect(e.beforeGst).toBe(108_571);
+    expect(e.earn).toBe(59_571);
+  });
+
+  it('same markup rounds up to the next Rs 10', () => {
+    expect(priceFromMarkup(49_000, 10_000, 500, 'incl')).toBe(103_000); // 490 x 2 = 980, +5% = 1,029 -> 1,030
+    expect(priceFromMarkup(49_000, 10_000, 500, 'excl')).toBe(98_000);
+  });
+});
+
 describe('helpers', () => {
   it('mulDivRound is exact for huge products', () => {
     expect(mulDivRound(100_000_000, 1_000_000_000, 10_000)).toBe(10_000_000_000_000);
@@ -173,5 +220,15 @@ describe('IST dates and financial year', () => {
     expect(r.end.toISOString()).toBe('2026-12-01T18:30:00.000Z');
     expect(() => istRange('2026-12-05', '2026-12-01')).toThrow();
     expect(() => istRange('2026-13-45', '2026-12-01')).toThrow();
+  });
+});
+
+describe('GST states', () => {
+  it('reads the state from a GSTIN', async () => {
+    const { stateName } = await import('../src/states.js');
+    expect(stateName('24AAACS1234C1Z5')).toBe('Gujarat');
+    expect(stateName('29')).toBe('Karnataka');
+    expect(stateName('99')).toBe('');
+    expect(stateName(null)).toBe('');
   });
 });
