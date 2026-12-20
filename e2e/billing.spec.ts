@@ -278,3 +278,41 @@ test('purchase bill from another-state supplier: IGST, 2% discount, matches ₹3
   await expect(page.getByRole('link', { name: 'P-1' })).toBeVisible();
   await expect(page.getByRole('cell', { name: '70 pc + 60.00 m' })).toBeVisible();
 });
+
+test('no internet: the counter keeps billing, then the bill uploads by itself', async ({ page, context }) => {
+  await signup(page);
+  const barcode = await addProductWithStock(page, 'Offline Kurta', '850', '2');
+  const catalog = page.waitForResponse((r) => r.url().includes('/api/variants/catalog') && r.ok());
+  await go(page, 'Billing');
+  await catalog;
+  await page.evaluate(() => navigator.serviceWorker?.ready);
+
+  await context.setOffline(true);
+  // The app itself still opens with no internet.
+  await page.reload();
+  const scan = page.getByPlaceholder(/Scan barcode/);
+  await expect(scan).toBeVisible();
+  await expect(page.getByText('Offline: billing still works')).toBeVisible();
+
+  await scan.fill(barcode);
+  await scan.press('Enter');
+  await expect(page.getByLabel('Quantity of Offline Kurta')).toHaveValue('1');
+  await page.getByLabel('Mobile', { exact: true }).fill('9123400011');
+  await page.getByLabel('Name', { exact: true }).fill('Meena');
+  await page.getByRole('button', { name: 'All Cash' }).click();
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  await expect(page.getByText('Sale complete. ₹850.00 collected.')).toBeVisible();
+  await expect(page.getByText(/saved on this device/)).toBeVisible();
+  await expect(page.getByText(/Provisional bill/)).toBeVisible();
+  await expect(page.getByRole('link', { name: '1 bill to upload' })).toBeVisible();
+
+  await context.setOffline(false);
+  await expect(page.getByRole('link', { name: '1 bill to upload' })).toBeHidden({ timeout: 15_000 });
+  await go(page, 'Bills');
+  const row = page.getByRole('row').filter({ hasText: 'offline' });
+  await expect(row).toContainText('₹850.00');
+  await row.getByRole('link').first().click();
+  await expect(page.getByRole('heading', { name: /Bill E2E\/\d{4}\/1/ })).toBeVisible();
+  await expect(page.getByText(/Offline ref: OFF-/)).toBeVisible();
+  await expect(page.getByText('Meena')).toBeVisible();
+});

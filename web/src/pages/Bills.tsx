@@ -51,6 +51,7 @@ export function BillsPage() {
                   <tr key={b.id}>
                     <td>
                       <Link to={`/bills/${b.id}`}>{b.invoiceNo}</Link>
+                      {b.soldOffline ? <span className="badge" title="Made while offline, uploaded later"> offline</span> : null}
                       {b.hasReturns ? <span className="badge">Returned</span> : null}
                     </td>
                     <td>{dateTime(b.createdAt)}</td>
@@ -210,7 +211,15 @@ function BuyerLines({ b }: { b: any }) {
 function KhataNote({ b }: { b: any }) {
   const udhaar = b.payments.find((p: any) => p.method === 'udhaar');
   if (!udhaar || !b.customer) return null;
+  if (typeof b.customer.khataBalancePaise !== 'number') return <div className="small">{money(udhaar.amountPaise)} added to khata</div>;
   return <div className="small">Khata balance now: {money(b.customer.khataBalancePaise)}</div>;
+}
+
+/** Offline bills: a provisional number until uploaded, then the device number stays as a reference. */
+function OfflineNote({ b }: { b: any }) {
+  if (!b.soldOffline || !b.deviceRef) return null;
+  if (b.invoiceNo === b.deviceRef) return <div className="small center">Provisional bill (made offline). Final bill no. is given when it uploads.</div>;
+  return <div className="small">Offline ref: {b.deviceRef}</div>;
 }
 
 export function Receipt({ bill: b }: { bill: any }) {
@@ -228,6 +237,7 @@ export function Receipt({ bill: b }: { bill: any }) {
         <span>No: {b.invoiceNo}</span>
         <span>{dateTime(b.createdAt)}</span>
       </div>
+      <OfflineNote b={b} />
       {b.customer || b.buyerGstin ? (
         <div className="r-buyer">
           <BuyerLines b={b} />
@@ -302,6 +312,7 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
         <div className="inv-doc">
           <strong>{b.isTaxInvoice ? 'TAX INVOICE' : 'BILL OF SUPPLY'}</strong>
           <div>Invoice no. {b.invoiceNo}</div>
+          <OfflineNote b={b} />
           <div>Date {dateTime(b.createdAt)}</div>
         </div>
       </div>

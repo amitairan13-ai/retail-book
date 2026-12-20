@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { get, post, setUnauthorizedHandler } from './api';
+import { isNetworkError, markOffline, markOnline, pendingCount, startOfflineSync, stopOfflineSync } from './offline';
 
 export interface Store {
   id: string;
@@ -32,6 +33,19 @@ interface SessionValue {
 
 const Ctx = createContext<SessionValue | null>(null);
 const STORE_KEY = 'rb.storeId';
+// Last good login on this device, so the till still opens (and bills) when the internet is down.
+// Holds no password or token: the login cookie stays with the browser.
+const SESSION_KEY = 'rb.session';
+
+function readCachedSession(): { me: Me; stores: Store[] } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null');
+    return raw && raw.me?.user?.id && raw.me?.org?.id && Array.isArray(raw.stores) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+const clearCachedSession = () => localStorage.removeItem(SESSION_KEY);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
@@ -45,9 +59,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const s = await get<{ stores: Store[] }>('/stores');
       setMe(m);
       setStores(s.stores);
-    } catch {
-      setMe(null);
-      setStores([]);
+      markOnline();
+      try {
+        localStorage.setItem(SESSION_KEY, JSON.stringify({ me: m, stores: s.stores }));
+      } catch {
+        /* storage full: offline opening just won't be available */
+      }
+    } catch (err) {
+      const cached = isNetworkError(err) ? readCachedSession() : null;
+      if (cached) {
+        // No internet: open with the last login so the counter keeps billing.
+        markOffline();
+        setMe(cached.me);
+        setStores(cached.stores);
+      } else {
+        if (!isNetworkError(err)) clearCachedSession();
+        setMe(null);
+        setStores([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -56,14 +85,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
     setUnauthorizedHandler(() => {
+      clearCachedSession();
       setMe(null);
     });
+    // Opened offline: check the login again as soon as the internet is back.
+    const back = () => void refresh();
+    window.addEventListener('online', back);
+    return () => window.removeEventListener('online', back);
   }, [refresh]);
 
+  useEffect(() => {
+    if (me) startOfflineSync({ orgId: me.org.id, userId: me.user.id });
+    else stopOfflineSync();
+  }, [me]);
+
   const logout = useCallback(async () => {
+    const waiting = await pendingCount().catch(() => 0);
+    if (waiting > 0 && !window.confirm(`${waiting} bill(s) made offline have not uploaded yet. They stay on this device and upload when someone from this shop logs in again. Log out anyway?`)) return;
     try {
       await post('/auth/logout');
     } finally {
+      clearCachedSession();
       setMe(null);
     }
   }, []);

@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { withTx, type Queryable, type Tx } from '../db.js';
 import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
 import { AppError, badRequest, conflict, notFound } from '../errors.js';
-import { computeBill, roundToRupee, splitInclusive, stateOfGstin, type TaxMode, type Unit } from '../gst.js';
+import { GST_RATES_BP, computeBill, roundToRupee, splitInclusive, stateOfGstin, type TaxMode, type Unit } from '../gst.js';
 import { financialYear, istRange } from '../dates.js';
 import { changeStock, orgAllowsNegative } from '../stock.js';
-import { day, gstin, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
+import { day, gstin, mobile, page, pageSize, parse, paise, qty, uuid } from '../validate.js';
 import { changeKhata } from './khata.js';
 
 const idempotencyKey = z
@@ -18,11 +18,31 @@ const createBillSchema = z.object({
   storeId: uuid.optional(),
   idempotencyKey,
   customerId: uuid.nullable().optional(),
+  // Or the customer's mobile + name: found or added in the same transaction (works for bills made offline).
+  customer: z.object({ mobile, name: z.string().trim().max(120).default('') }).nullable().optional(),
+  // A bill made while the till was offline. The customer already paid the price shown on the
+  // device, so the server records that rate and GST, and never refuses it for stock.
+  offline: z
+    .object({
+      soldAt: z.iso.datetime({ offset: true }),
+      deviceRef: z.string().trim().regex(/^[A-Za-z0-9-]{1,40}$/, 'Invalid offline bill number'),
+    })
+    .nullable()
+    .optional(),
   // B2B: the buyer's GSTIN and registered name go on the invoice (needed for their input credit).
   buyer: z.object({ gstin, name: z.string().trim().min(1, 'Enter the buyer business name').max(160) }).nullable().optional(),
   lines: z
     // qty: pieces, or centimetres for items sold by the metre (2.75 m = 275). discountBp: 500 = 5%.
-    .array(z.object({ variantId: uuid, qty, discountBp: z.number().int().min(0).max(10_000, 'Discount cannot be more than 100%').default(0) }))
+    .array(
+      z.object({
+        variantId: uuid,
+        qty,
+        discountBp: z.number().int().min(0).max(10_000, 'Discount cannot be more than 100%').default(0),
+        // Only used for offline bills: the rate and GST the device charged.
+        ratePaise: paise.optional(),
+        gstRateBp: z.number().int().optional(),
+      }),
+    )
     .min(1, 'Add at least one item')
     .max(300, 'A bill can have at most 300 lines'),
   billDiscountPaise: z.literal(0, { message: 'Give the discount as a % on each item.' }).default(0),
@@ -65,7 +85,7 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
     `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", b.created_at AS "createdAt",
             b.gross_paise AS "grossPaise", b.discount_paise AS "discountPaise", b.taxable_paise AS "taxablePaise",
             b.cgst_paise AS "cgstPaise", b.sgst_paise AS "sgstPaise", b.igst_paise AS "igstPaise", b.round_off_paise AS "roundOffPaise",
-            b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice",
+            b.total_paise AS "totalPaise", b.is_tax_invoice AS "isTaxInvoice", b.sold_offline AS "soldOffline", b.device_ref AS "deviceRef",
             b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply", b.tax_mode AS "taxMode",
             json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin,
                               'stateCode', COALESCE(left(s.gstin, 2), s.state_code)) AS store,
@@ -108,6 +128,14 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     const user = requireUser(req);
     const body = parse(createBillSchema, req.body);
     const storeId = await resolveStore(app.db, user, body.storeId);
+    const offline = body.offline ?? null;
+    if (offline) {
+      for (const l of body.lines) {
+        if (!l.ratePaise || l.ratePaise <= 0) throw badRequest('Offline bill line is missing its rate.');
+        if (l.gstRateBp === undefined || !(GST_RATES_BP as readonly number[]).includes(l.gstRateBp)) throw badRequest('Offline bill line has an unknown GST rate.');
+      }
+      if (body.payments.some((p) => p.method === 'store_credit')) throw badRequest('Credit notes cannot be used on an offline bill.');
+    }
 
     // Same request sent twice (double tap, network retry): return the first bill, never bill twice.
     const existing = await app.db.query('SELECT id FROM bills WHERE org_id = $1 AND idempotency_key = $2', [user.orgId, body.idempotencyKey]);
@@ -137,27 +165,39 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         for (const id of variantIds) {
           const v = byId.get(id);
           if (!v) throw notFound('One of the items');
-          if (!v.v_active || !v.p_active) throw badRequest(`"${v.name}" is switched off and cannot be sold.`);
-          if (v.price_paise <= 0) throw badRequest(`Set a selling price for "${v.name}" first.`);
+          // An offline sale already happened at the counter, so an item switched off since then is still recorded.
+          if (!offline && (!v.v_active || !v.p_active)) throw badRequest(`"${v.name}" is switched off and cannot be sold.`);
+          if (!offline && v.price_paise <= 0) throw badRequest(`Set a selling price for "${v.name}" first.`);
         }
         for (const l of body.lines) {
           const v = byId.get(l.variantId)!;
           if (v.unit === 'm' && l.qty < 1) throw badRequest(`Enter the metres of "${v.name}".`);
         }
 
-        if (body.customerId) {
-          const c = await tx.query('SELECT 1 FROM customers WHERE id = $1 AND org_id = $2', [body.customerId, user.orgId]);
+        let customerId: string | null = body.customerId ?? null;
+        if (customerId) {
+          const c = await tx.query('SELECT 1 FROM customers WHERE id = $1 AND org_id = $2', [customerId, user.orgId]);
           if (!c.rowCount) throw notFound('Customer');
+        } else if (body.customer) {
+          const c = await tx.query<{ id: string }>(
+            `INSERT INTO customers(org_id, mobile, name) VALUES ($1, $2, $3)
+             ON CONFLICT (org_id, mobile) DO UPDATE SET name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE customers.name END
+             RETURNING id`,
+            [user.orgId, body.customer.mobile, body.customer.name],
+          );
+          customerId = c.rows[0]!.id;
         }
         const udhaar = body.payments.filter((p) => p.method === 'udhaar').reduce((a, p) => a + p.amountPaise, 0);
-        if (udhaar > 0 && !body.customerId) throw badRequest('Udhaar needs the customer mobile number, so it can go on their khata.');
+        if (udhaar > 0 && !customerId) throw badRequest('Udhaar needs the customer mobile number, so it can go on their khata.');
 
         let totals;
         try {
           totals = computeBill(
             body.lines.map((l) => {
               const v = byId.get(l.variantId)!;
-              return { qty: l.qty, unit: v.unit as Unit, ratePaise: v.price_paise, discountBp: l.discountBp, gstRateBp: v.gst_rate_bp };
+              return offline
+                ? { qty: l.qty, unit: v.unit as Unit, ratePaise: l.ratePaise!, discountBp: l.discountBp, gstRateBp: l.gstRateBp! }
+                : { qty: l.qty, unit: v.unit as Unit, ratePaise: v.price_paise, discountBp: l.discountBp, gstRateBp: v.gst_rate_bp };
             }),
             { registered, interState, taxMode },
           );
@@ -193,7 +233,10 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         }
         if (udhaar > 0) paymentRows.push({ method: 'udhaar', amount: udhaar, reference: '', creditNoteId: null });
 
-        const now = new Date();
+        // An offline bill is dated when it was sold (never in the future), and numbered when it arrives.
+        const syncedAt = new Date();
+        const soldAt = offline ? new Date(offline.soldAt) : syncedAt;
+        const now = soldAt.getTime() > syncedAt.getTime() ? syncedAt : soldAt;
         const fy = financialYear(now);
         const seq = await nextDocNumber(tx, storeId, 'invoice', fy);
         const invoiceNo = `${store.code}/${fy}/${seq}`;
@@ -201,12 +244,12 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
         const b = await tx.query<{ id: string }>(
           `INSERT INTO bills(org_id, store_id, invoice_no, customer_id, cashier_id, gross_paise, discount_paise, taxable_paise,
                              cgst_paise, sgst_paise, igst_paise, round_off_paise, total_paise, is_tax_invoice, idempotency_key, created_at,
-                             buyer_gstin, buyer_name, place_of_supply, tax_mode)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING id`,
+                             buyer_gstin, buyer_name, place_of_supply, tax_mode, sold_offline, device_ref, synced_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id`,
           [
-            user.orgId, storeId, invoiceNo, body.customerId ?? null, user.id, totals.gross, totals.discount, totals.taxable,
+            user.orgId, storeId, invoiceNo, customerId, user.id, totals.gross, totals.discount, totals.taxable,
             totals.cgst, totals.sgst, totals.igst, totals.roundOff, totals.total, registered, body.idempotencyKey, now,
-            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply, taxMode,
+            body.buyer?.gstin ?? null, body.buyer?.name ?? '', placeOfSupply, taxMode, !!offline, offline?.deviceRef ?? '', offline ? syncedAt : null,
           ],
         );
         const id = b.rows[0]!.id;
@@ -221,7 +264,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
                                     discount_paise, net_paise, gst_rate_bp, taxable_paise, cgst_paise, sgst_paise, igst_paise, unit, discount_bp, tax_mode)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
             [
-              id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst,
+              id, i + 1, l.variantId, v.name, label, v.hsn, l.qty, offline ? l.ratePaise! : v.price_paise, t.gross, t.discount, t.net, t.rateBp, t.taxable, t.cgst, t.sgst, t.igst,
               v.unit, l.discountBp, taxMode,
             ],
           );
@@ -236,15 +279,16 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
           await tx.query('UPDATE credit_notes SET balance_paise = balance_paise - $2 WHERE id = $1', [noteId, amount]);
         }
         if (udhaar > 0) {
-          await changeKhata(tx, { orgId: user.orgId, customerId: body.customerId!, storeId, kind: 'sale', amountPaise: udhaar, billId: id, userId: user.id, note: invoiceNo });
+          await changeKhata(tx, { orgId: user.orgId, customerId: customerId!, storeId, kind: 'sale', amountPaise: udhaar, billId: id, userId: user.id, note: invoiceNo });
         }
         // Remember a B2B buyer's GSTIN on their customer record for next time.
-        if (body.buyer && body.customerId) {
-          await tx.query('UPDATE customers SET gstin = $2, business_name = $3 WHERE id = $1', [body.customerId, body.buyer.gstin, body.buyer.name]);
+        if (body.buyer && customerId) {
+          await tx.query('UPDATE customers SET gstin = $2, business_name = $3 WHERE id = $1', [customerId, body.buyer.gstin, body.buyer.name]);
         }
 
         // Take stock out, one row per item, in a fixed order (no deadlocks between tills).
-        const allowNegative = await orgAllowsNegative(tx, user.orgId);
+        // The goods of an offline bill have already left the shop, so stock may go below zero.
+        const allowNegative = offline ? true : await orgAllowsNegative(tx, user.orgId);
         const perVariant = new Map<string, number>();
         for (const l of body.lines) perVariant.set(l.variantId, (perVariant.get(l.variantId) ?? 0) + l.qty);
         for (const [variantId, q] of [...perVariant.entries()].sort(([a], [b2]) => a.localeCompare(b2))) {
@@ -286,7 +330,7 @@ export async function billRoutes(app: FastifyInstance): Promise<void> {
     }
     const search = q.q.toUpperCase();
     const { rows } = await app.db.query(
-      `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", s.code AS "storeCode", b.total_paise AS "totalPaise",
+      `SELECT b.id, b.invoice_no AS "invoiceNo", b.store_id AS "storeId", s.code AS "storeCode", b.total_paise AS "totalPaise", b.sold_offline AS "soldOffline",
               b.created_at AS "createdAt", c.mobile AS "customerMobile", c.name AS "customerName", u.name AS "cashierName",
               EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.bill_id = b.id) AS "hasReturns",
               count(*) OVER() AS total

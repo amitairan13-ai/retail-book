@@ -395,3 +395,10 @@ td.actions { white-space: nowrap; text-align: right; }
 .markup-row > :first-child { flex: 0 1 260px; }
 .danger-text { color: var(--danger, #b91c1c); }
 .card.narrow { max-width: 420px; margin-left: auto; }
+
+/* Offline billing status */
+.sync-pill { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.25rem 0.7rem; border-radius: 999px; font-size: 0.82rem; font-weight: 600; white-space: nowrap; text-decoration: none; }
+.sync-off { background: #fef3c7; color: #92400e; }
+.sync-wait { background: #e0f2fe; color: #075985; }
+.sync-bad { background: var(--danger-soft); color: var(--danger); }
+@media (max-width: 640px) { .sync-pill { font-size: 0.72rem; padding: 0.2rem 0.5rem; } }
