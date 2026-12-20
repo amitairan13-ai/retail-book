@@ -1,22 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, amountInWords, computeBill, gstRateFor, roundToRupee, splitInclusive } from '../src/gst.js';
+import { allocate, amountInWords, computeBill, mulDivRound, pctToBp, roundToRupee, splitInclusive, type LineInput } from '../src/gst.js';
 import { financialYear, istDate, istRange } from '../src/dates.js';
-
-describe('apparel GST slab', () => {
-  it('is 5% up to Rs 2,625 inclusive per piece (Rs 2,500 taxable) and 18% above', () => {
-    expect(gstRateFor('apparel', null, 262_500, 1, true)).toBe(500);
-    expect(gstRateFor('apparel', null, 262_501, 1, true)).toBe(1800);
-    expect(gstRateFor('apparel', null, 99_900, 1, true)).toBe(500);
-  });
-  it('looks at the price per piece, not the line total', () => {
-    expect(gstRateFor('apparel', null, 3 * 200_000, 3, true)).toBe(500);
-    expect(gstRateFor('apparel', null, 3 * 300_000, 3, true)).toBe(1800);
-  });
-  it('uses the fixed rate for non-apparel and zero when the store is not GST registered', () => {
-    expect(gstRateFor('fixed', 1200, 500_000, 1, true)).toBe(1200);
-    expect(gstRateFor('apparel', null, 500_000, 1, false)).toBe(0);
-  });
-});
 
 describe('splitInclusive', () => {
   it('always adds back up to the inclusive amount', () => {
@@ -57,49 +41,109 @@ describe('roundToRupee', () => {
   });
 });
 
-describe('computeBill', () => {
-  const line = (unit: number, qty = 1, disc = 0) => ({ qty, unitPricePaise: unit, lineDiscountPaise: disc, gstMode: 'apparel' as const, fixedRateBp: null });
+// The owner's worked examples from the textile POS spec (section 5). These numbers are locked.
+const pc = (rupees: number, qty = 1, discPct = 0, gst = 5): LineInput => ({ qty, unit: 'pc', ratePaise: rupees * 100, discountBp: discPct * 100, gstRateBp: gst * 100 });
+const metre = (rupees: number, cm: number, discPct = 0, gst = 5): LineInput => ({ qty: cm, unit: 'm', ratePaise: rupees * 100, discountBp: discPct * 100, gstRateBp: gst * 100 });
 
-  it('totals reconcile: taxable + taxes + round-off = total', () => {
-    const b = computeBill([line(149_900, 2), line(349_900), line(59_950, 3, 1_000)], 12_345, true);
+describe('computeBill: spec test cases', () => {
+  const R = { registered: true };
+
+  it('incl: saree 6,300 at 5% off, 2 shirts 1,299 at 5% off, 2.75 m fabric at 180', () => {
+    const b = computeBill([pc(6300, 1, 5), pc(1299, 2, 5), metre(180, 275)], { ...R, taxMode: 'incl' });
+    expect(b.lines.map((l) => l.amount)).toEqual([598_500, 246_810, 49_500]);
+    expect(b.gross).toBe(939_300);
+    expect(b.discount).toBe(44_490);
+    expect(b.roundOff).toBe(-10);
+    expect(b.total).toBe(894_800);
+    expect(b.taxable).toBe(852_200);
+    expect(b.gst).toBe(42_610);
+    expect(b.cgst).toBe(21_305);
+    expect(b.sgst).toBe(21_305);
     expect(b.taxable + b.cgst + b.sgst + b.roundOff).toBe(b.total);
-    expect(b.total % 100).toBe(0);
-    expect(b.discount).toBe(1_000 + 12_345);
-    for (const l of b.lines) expect(l.taxable + l.cgst + l.sgst).toBe(l.net);
   });
 
-  it('a discount can move a piece from the 18% slab into the 5% slab', () => {
-    const before = computeBill([line(300_000)], 0, true);
-    expect(before.lines[0]!.rateBp).toBe(1800);
-    const after = computeBill([line(300_000)], 50_000, true);
-    expect(after.lines[0]!.rateBp).toBe(500);
-    expect(after.total).toBe(250_000);
+  it('incl: adding a blazer 5,900 with no discount makes To pay 14,848', () => {
+    const b = computeBill([pc(6300, 1, 5), pc(1299, 2, 5), metre(180, 275), pc(5900, 1, 0, 18)], { ...R, taxMode: 'incl' });
+    expect(b.gross).toBe(1_529_300);
+    expect(b.discount).toBe(44_490);
+    expect(b.roundOff).toBe(-10);
+    expect(b.total).toBe(1_484_800);
   });
 
-  it('inter-state B2B bills put all tax in IGST, and still reconcile', () => {
-    const b = computeBill([line(149_900, 2), line(349_900), line(59_950, 3, 1_000)], 12_345, true, true);
-    expect(b.cgst).toBe(0);
-    expect(b.sgst).toBe(0);
-    expect(b.igst).toBeGreaterThan(0);
-    expect(b.taxable + b.igst + b.roundOff).toBe(b.total);
-    const intra = computeBill([line(149_900, 2), line(349_900), line(59_950, 3, 1_000)], 12_345, true, false);
-    expect(intra.cgst + intra.sgst).toBe(b.igst);
-    expect(intra.total).toBe(b.total);
+  it('incl vs excl: 1,000 item, 5% off, 5% GST', () => {
+    const incl = computeBill([pc(1000, 1, 5)], { ...R, taxMode: 'incl' });
+    expect(incl.total).toBe(95_000);
+    expect(incl.taxable + incl.gst).toBe(95_000);
+    const excl = computeBill([pc(1000, 1, 5)], { ...R, taxMode: 'excl' });
+    expect(excl.amount).toBe(95_000);
+    expect(excl.gst).toBe(4_750);
+    expect(excl.roundOff).toBe(50);
+    expect(excl.total).toBe(99_800);
+    expect(excl.taxable + excl.gst + excl.roundOff).toBe(excl.total);
   });
 
-  it('matches the worked example in the textile POS spec (saree, shirts, blazer)', () => {
-    // Saree is HSN 5007 (silk fabric): flat 5% whatever the price. Shirts and blazer follow the apparel slab.
-    const saree = { qty: 1, unitPricePaise: 630_000, lineDiscountPaise: 0, gstMode: 'fixed' as const, fixedRateBp: 500 };
-    const b = computeBill([saree, line(129_900, 2), line(590_000)], 0, true);
-    expect(b.lines.map((l) => l.rateBp)).toEqual([500, 500, 1800]);
-    expect(b.lines.map((l) => l.taxable)).toEqual([600_000, 247_429, 500_000]);
-    expect(b.total).toBe(1_479_800);
+  it('GST rate is the item rate: no automatic switch by price', () => {
+    const b = computeBill([pc(6300, 1, 0, 5), pc(900, 1, 0, 18)], R);
+    expect(b.lines.map((l) => l.rateBp)).toEqual([500, 1800]);
   });
 
-  it('refuses discounts larger than the amount', () => {
-    expect(() => computeBill([line(1_000, 1, 2_000)], 0, true)).toThrow(/line discount/);
-    expect(() => computeBill([line(1_000)], 2_000, true)).toThrow(/bill discount/);
-    expect(() => computeBill([], 0, true)).toThrow();
+  it('a shop without GSTIN charges no GST in either mode', () => {
+    for (const taxMode of ['incl', 'excl'] as const) {
+      const b = computeBill([pc(1000, 1, 5)], { registered: false, taxMode });
+      expect(b.gst).toBe(0);
+      expect(b.total).toBe(95_000);
+    }
+  });
+
+  it('inter-state B2B: IGST only, same total', () => {
+    const lines = [pc(6300, 1, 5), pc(1299, 2, 5), metre(180, 275)];
+    const intra = computeBill(lines, R);
+    const inter = computeBill(lines, { ...R, interState: true });
+    expect(inter.cgst + inter.sgst).toBe(0);
+    expect(inter.igst).toBe(intra.cgst + intra.sgst);
+    expect(inter.total).toBe(intra.total);
+  });
+
+  it('every line and total reconciles to the paisa for many random bills', () => {
+    let seed = 42;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % n;
+    for (let i = 0; i < 300; i++) {
+      const lines = Array.from({ length: 1 + rnd(6) }, () =>
+        rnd(3) === 0 ? metre(1 + rnd(900), 25 + rnd(2000), rnd(30), [0, 5, 12, 18][rnd(4)]!) : pc(1 + rnd(20000), 1 + rnd(5), rnd(50), [0, 5, 12, 18][rnd(4)]!),
+      );
+      for (const taxMode of ['incl', 'excl'] as const) {
+        const b = computeBill(lines, { registered: true, taxMode, interState: rnd(2) === 0 });
+        for (const l of b.lines) {
+          expect(l.taxable + l.cgst + l.sgst + l.igst).toBe(l.net);
+          expect(l.gross - l.discount).toBe(l.amount);
+        }
+        expect(b.taxable + b.cgst + b.sgst + b.igst + b.roundOff).toBe(b.total);
+        expect(b.total % 100).toBe(0);
+      }
+    }
+  });
+
+  it('refuses bad input', () => {
+    expect(() => computeBill([], R)).toThrow();
+    expect(() => computeBill([pc(100, 0)], R)).toThrow(/quantity/);
+    expect(() => computeBill([{ ...pc(100), discountBp: 10_001 }], R)).toThrow(/discount/);
+    expect(() => computeBill([{ ...pc(100), qty: 1.5 }], R)).toThrow();
+  });
+});
+
+describe('helpers', () => {
+  it('mulDivRound is exact for huge products', () => {
+    expect(mulDivRound(100_000_000, 1_000_000_000, 10_000)).toBe(10_000_000_000_000);
+    expect(() => mulDivRound(100_000, 1_000_000_000_00, 1)).toThrow(/too large/);
+    expect(mulDivRound(1, 1, 2)).toBe(1);
+    expect(mulDivRound(1, 1, 3)).toBe(0);
+  });
+  it('pctToBp reads what a person types', () => {
+    expect(pctToBp('5')).toBe(500);
+    expect(pctToBp('12.5%')).toBe(1250);
+    expect(pctToBp('')).toBe(0);
+    expect(pctToBp('101')).toBeNull();
+    expect(pctToBp('abc')).toBeNull();
   });
 });
 

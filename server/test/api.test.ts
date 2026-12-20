@@ -110,17 +110,18 @@ describe('roles and data separation', () => {
 describe('billing', () => {
   it('creates a GST bill with correct maths, invoice number and stock change', async () => {
     const { client: owner, storeId } = await signupOwner(ctx.app, { storeCode: 'MG' });
-    const [cheap, dear] = await makeProduct(owner, storeId, [99_900, 349_900], 10);
+    const [cheap] = await makeProduct(owner, storeId, [99_900], 10);
+    const [dear] = await makeProduct(owner, storeId, [349_900], 10, { gstRateBp: 1800 });
     const res = await owner.post('/api/bills', {
       storeId,
       idempotencyKey: key(),
       lines: [
         { variantId: cheap!.id, qty: 2 },
-        { variantId: dear!.id, qty: 1, discountPaise: 10_000 },
+        { variantId: dear!.id, qty: 1, discountBp: 1000 },
       ],
       payments: [
         { method: 'cash', amountPaise: 100_000 },
-        { method: 'upi', amountPaise: 439_700, reference: 'UPI123' },
+        { method: 'upi', amountPaise: 414_700, reference: 'UPI123' },
       ],
     });
     expect(res.statusCode).toBe(201);
@@ -128,7 +129,9 @@ describe('billing', () => {
     expect(bill.invoiceNo).toMatch(/^MG\/\d{4}\/1$/);
     expect(bill.lines[0].gstRateBp).toBe(500);
     expect(bill.lines[1].gstRateBp).toBe(1800);
-    expect(bill.totalPaise).toBe(539_700);
+    expect(bill.lines[1].netPaise).toBe(314_910);
+    expect(bill.roundOffPaise).toBe(-10);
+    expect(bill.totalPaise).toBe(514_700);
     expect(bill.taxablePaise + bill.cgstPaise + bill.sgstPaise + bill.roundOffPaise).toBe(bill.totalPaise);
     expect(await stockOf(owner, storeId, cheap!.id)).toBe(8);
     expect(await stockOf(owner, storeId, dear!.id)).toBe(9);
@@ -290,7 +293,8 @@ describe('stock movement', () => {
 describe('reports', () => {
   it('sales, returns and GST summary agree with the bills', async () => {
     const { client: owner, storeId } = await signupOwner(ctx.app);
-    const [cheap, dear] = await makeProduct(owner, storeId, [99_900, 349_900], 10);
+    const [cheap] = await makeProduct(owner, storeId, [99_900], 10);
+    const [dear] = await makeProduct(owner, storeId, [349_900], 10, { gstRateBp: 1800 });
     const b1 = (await owner.post('/api/bills', { storeId, idempotencyKey: key(), lines: [{ variantId: cheap!.id, qty: 2 }, { variantId: dear!.id, qty: 1 }], payments: pay(549_700, 'upi') })).json().bill;
     await owner.post(`/api/bills/${b1.id}/returns`, { idempotencyKey: key(), lines: [{ billLineId: b1.lines[0].id, qty: 1 }], refundMethod: 'cash' });
 

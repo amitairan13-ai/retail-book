@@ -22,6 +22,7 @@ const signupSchema = z.object({
   storeName: name,
   storeCode,
   gstin: gstin.optional().or(z.literal('').transform(() => undefined)),
+  taxMode: z.enum(['incl', 'excl']).default('incl'),
 });
 
 const loginSchema = z.object({ mobile, password: z.string().min(1).max(128) });
@@ -40,7 +41,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const { userId } = await withTx(app.db, async (tx) => {
       const existing = await tx.query('SELECT 1 FROM users WHERE mobile = $1', [body.mobile]);
       if (existing.rowCount) throw conflict('This mobile number is already registered. Please log in.');
-      const org = await tx.query<{ id: string }>('INSERT INTO orgs(name) VALUES ($1) RETURNING id', [body.businessName]);
+      const org = await tx.query<{ id: string }>('INSERT INTO orgs(name, tax_mode) VALUES ($1, $2) RETURNING id', [body.businessName, body.taxMode]);
       const orgId = org.rows[0]!.id;
       await tx.query('INSERT INTO stores(org_id, code, name, gstin, state_code) VALUES ($1, $2, $3, $4, $5)', [
         orgId,
@@ -92,7 +93,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.get('/auth/me', async (req) => {
     const user = requireUser(req);
     const { rows } = await app.db.query(
-      `SELECT o.name AS org_name, o.allow_negative_stock, o.bill_terms,
+      `SELECT o.name AS org_name, o.allow_negative_stock, o.bill_terms, o.tax_mode,
               s.id AS store_id, s.name AS store_name, s.code AS store_code
          FROM orgs o LEFT JOIN stores s ON s.id = $2
         WHERE o.id = $1`,
@@ -101,7 +102,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const r = rows[0]!;
     return {
       user: { id: user.id, name: user.name, mobile: user.mobile, role: user.role, storeId: user.storeId, mustChangePassword: user.mustChangePassword },
-      org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock, billTerms: r.bill_terms },
+      org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock, billTerms: r.bill_terms, taxMode: r.tax_mode },
       store: user.storeId ? { id: r.store_id, name: r.store_name, code: r.store_code } : null,
     };
   });

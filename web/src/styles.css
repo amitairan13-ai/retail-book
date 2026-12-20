@@ -364,3 +364,12 @@ td.actions { white-space: nowrap; text-align: right; }
 }
 .bill-layout.bill-layout-a4 { grid-template-columns: 1fr; }
 .row-actions { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; justify-content: flex-end; }
+.pct-input { width: 64px; }
+.metre-input input { width: 72px; text-align: right; min-height: 40px; }
+.taxmode { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin: 0.5rem 0 0.75rem; }
+@media (max-width: 640px) { .taxmode { grid-template-columns: 1fr; } }
+.taxmode-card { display: flex; flex-direction: column; gap: 0.25rem; border: 2px solid var(--border); border-radius: var(--radius); padding: 0.75rem; cursor: pointer; background: #fff; }
+.taxmode-card.on { border-color: var(--primary); background: var(--primary-soft); }
+.taxmode-card input { width: auto; min-height: 0; align-self: flex-start; }
+.taxmode-card .totals .grand { font-size: 1rem; }
+.label-text { display: block; font-weight: 600; margin-bottom: 0.25rem; }

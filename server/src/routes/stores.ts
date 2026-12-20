@@ -52,13 +52,16 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
   app.patch('/org', async (req) => {
     const user = requireRole(req, 'owner');
     const body = parse(
-      z.object({ name: name.optional(), allowNegativeStock: z.boolean().optional(), billTerms: z.string().trim().max(600, 'Keep the terms under 600 characters').optional() }),
+      z.object({ name: name.optional(), allowNegativeStock: z.boolean().optional(), billTerms: z.string().trim().max(600, 'Keep the terms under 600 characters').optional(),
+        taxMode: z.enum(['incl', 'excl']).optional(),
+      }),
       req.body,
     );
     const { rows } = await app.db.query(
-      `UPDATE orgs SET name = COALESCE($2, name), allow_negative_stock = COALESCE($3, allow_negative_stock), bill_terms = COALESCE($4, bill_terms)
-       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms"`,
-      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null],
+      `UPDATE orgs SET name = COALESCE($2, name), allow_negative_stock = COALESCE($3, allow_negative_stock), bill_terms = COALESCE($4, bill_terms),
+              tax_mode = COALESCE($5, tax_mode)
+       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms", tax_mode AS "taxMode"`,
+      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null, body.taxMode ?? null],
     );
     return { org: rows[0] };
   });

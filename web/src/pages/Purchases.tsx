@@ -4,7 +4,7 @@ import { get, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useLoad } from '../components/ui';
 import { ItemPicker } from '../components/ItemPicker';
-import { dateTime, money, paiseToInput, toPaise, variantLabel } from '../format';
+import { dateTime, metresToCm, money, paiseToInput, toPaise, variantLabel } from '../format';
 
 export function PurchasesPage() {
   const { storeId } = useSession();
@@ -71,15 +71,17 @@ export function NewPurchasePage() {
     if (lines.some((l) => l.v.id === v.id)) return;
     setLines([...lines, { v, qty: '1', cost: v.costPaise ? paiseToInput(v.costPaise) : '' }]);
   };
-  const total = lines.reduce((a, l) => a + (Number(l.qty) || 0) * (toPaise(l.cost) ?? 0), 0);
+  const units = (l: { v: any; qty: string }) => (l.v.unit === 'm' ? (metresToCm(l.qty) ?? 0) : Number(l.qty) || 0);
+  const lineCost = (l: { v: any; qty: string; cost: string }) => Math.round((units(l) * (toPaise(l.cost) ?? 0)) / (l.v.unit === 'm' ? 100 : 1));
+  const total = lines.reduce((a, l) => a + lineCost(l), 0);
 
   const save = () =>
     void run(async () => {
       if (!lines.length) throw new Error('Add at least one item.');
       const body = lines.map((l, i) => {
-        const qty = Number(l.qty);
+        const qty = units(l);
         const cost = toPaise(l.cost);
-        if (!Number.isInteger(qty) || qty < 1) throw new Error(`Row ${i + 1}: enter a quantity.`);
+        if (!Number.isInteger(qty) || qty < 1) throw new Error(`Row ${i + 1}: enter ${l.v.unit === 'm' ? 'the metres' : 'a quantity'}.`);
         if (cost === null) throw new Error(`Row ${i + 1}: check the cost.`);
         return { variantId: l.v.id, qty, costPaise: cost };
       });
@@ -116,8 +118,8 @@ export function NewPurchasePage() {
             <thead>
               <tr>
                 <th>Item</th>
-                <th>Qty</th>
-                <th>Cost ₹ each</th>
+                <th>Qty (pc or m)</th>
+                <th>Cost ₹ each / per m</th>
                 <th className="num">Line cost</th>
                 <th />
               </tr>
@@ -128,9 +130,9 @@ export function NewPurchasePage() {
                   <td>
                     {l.v.productName} <span className="muted">{variantLabel(l.v)}</span>
                   </td>
-                  <td><input aria-label="Quantity" inputMode="numeric" value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: e.target.value.replace(/\D/g, '') } : x)))} /></td>
+                  <td><input aria-label="Quantity" inputMode={l.v.unit === 'm' ? 'decimal' : 'numeric'} value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: l.v.unit === 'm' ? e.target.value : e.target.value.replace(/\D/g, '') } : x)))} /> {l.v.unit === 'm' ? 'm' : ''}</td>
                   <td><input aria-label="Cost" inputMode="decimal" value={l.cost} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, cost: e.target.value } : x)))} /></td>
-                  <td className="num">{money((Number(l.qty) || 0) * (toPaise(l.cost) ?? 0))}</td>
+                  <td className="num">{money(lineCost(l))}</td>
                   <td><button className="icon-btn" aria-label="Remove" onClick={() => setLines(lines.filter((_, j) => j !== i))}>×</button></td>
                 </tr>
               ))}

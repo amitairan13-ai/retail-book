@@ -5,7 +5,10 @@ billing with GST, stock across stores, customers and reports.
 
 ## What it does (version 1)
 
-- **Billing counter**: scan barcodes, discounts per item or per bill, split payment (cash, UPI, card, store credit), print or WhatsApp the bill. GST is worked out automatically: clothing at 5% up to ₹2,500 a piece and 18% above (GST 2.0 rates from 22 Sep 2025), or a fixed rate for other goods. Stores without a GSTIN issue bills of supply.
+- **Billing counter**: scan barcodes, discount % per item (starts at the item's max discount; going above asks first), cash/UPI/card/split, **udhaar on the customer's khata**, hold a bill and resume it, B2B bills with the buyer's GSTIN (IGST for another state), print an 80 mm receipt or A4 tax invoice (GST summary by rate, amount in words, your terms), or WhatsApp it. F2 scan, F9 complete, F10 save & print.
+- **GST the shop's way**: each item's GST rate comes from its supplier (0/5/12/18%), and can be changed per item. No automatic switch by price. One setting decides whether tag prices include GST or GST is added on top of the net amount. Stores without a GSTIN issue bills of supply.
+- **Fabric by the metre**: items are sold either by the piece or by the metre (e.g. 2.75 m), never mixed. Metres are stored as whole centimetres, never decimals.
+- **Khata (udhaar)**: who owes what, days since the last udhaar, receive payments, WhatsApp reminders.
 - **Returns and exchanges**: GST credit notes, stock goes back, and the refund is paid out or kept as store credit for the next bill.
 - **Products**: sizes and colours, MRP, HSN, auto-generated barcodes, printable labels.
 - **Stock**: per store, receiving goods from suppliers, transfers between stores (sent, then received), stock-take, low-stock list, full history of every change.
