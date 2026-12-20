@@ -5,8 +5,11 @@ import { get, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, PageHead, useDebounced, useLoad } from '../components/ui';
 import { money, qtyText, variantLabel } from '../format';
+import { QrCode } from '../components/QrCode';
 
 type Layout = 'roll' | 'a4';
+/** What goes on the label: a 1D barcode, a QR code, or both. */
+type CodeKind = 'barcode' | 'qr' | 'both';
 
 function Barcode({ value, compact }: { value: string; compact: boolean }) {
   const ref = useRef<SVGSVGElement>(null);
@@ -51,6 +54,14 @@ export function LabelsPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [picked, setPicked] = useState<Record<string, LabelItem>>({});
   const [layout, setLayout] = useState<Layout>(() => (localStorage.getItem('rb.labelLayout') === 'a4' ? 'a4' : 'roll'));
+  const [kind, setKind] = useState<CodeKind>(() => {
+    const k = localStorage.getItem('rb.labelCode');
+    return k === 'qr' || k === 'both' ? k : 'barcode';
+  });
+  const chooseKind = (k: CodeKind) => {
+    localStorage.setItem('rb.labelCode', k);
+    setKind(k);
+  };
   const taxMode = me?.org.taxMode === 'excl' ? 'excl' : 'incl';
 
   const { data, error, reload } = useLoad(async (): Promise<LabelItem[]> => {
@@ -107,7 +118,7 @@ export function LabelsPage() {
   return (
     <div>
       {layout === 'roll' ? <style>{'@media print { @page { size: 50mm 25mm; margin: 0; } }'}</style> : null}
-      <PageHead title="Print barcode labels">
+      <PageHead title="Print labels (barcode / QR)">
         <Button disabled={!labels.length} onClick={() => window.print()}>
           Print {labels.length} labels
         </Button>
@@ -122,6 +133,19 @@ export function LabelsPage() {
             <button type="button" className={layout === 'a4' ? 'on' : ''} aria-pressed={layout === 'a4'} onClick={() => chooseLayout('a4')}>
               A4 sheet
             </button>
+          </div>
+          <div className="seg" role="group" aria-label="Code on the label">
+            {(
+              [
+                ['barcode', 'Barcode'],
+                ['qr', 'QR code'],
+                ['both', 'Both'],
+              ] as const
+            ).map(([k, t]) => (
+              <button key={k} type="button" className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => chooseKind(k)}>
+                {t}
+              </button>
+            ))}
           </div>
         </div>
         <Alert onRetry={reload}>{error}</Alert>
@@ -163,7 +187,8 @@ export function LabelsPage() {
         <p className="muted">
           {layout === 'roll'
             ? 'Prints one 50×25 mm label per page for thermal label printers. Set the printer paper to 50×25 mm and scale to 100%.'
-            : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}
+            : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}{' '}
+          QR codes hold the same number as the barcode: a phone camera or a 2D (QR) scanner reads them at billing. A basic 1D scanner reads only the barcode.
         </p>
       </div>
       <div className={`labels print-only-area ${layout === 'roll' ? 'labels-roll' : ''}`}>
@@ -171,7 +196,14 @@ export function LabelsPage() {
           <div className="label" key={i}>
             <div className="label-shop">{me?.org.name}</div>
             <div className="label-name">{name(v)}</div>
-            <Barcode value={v.barcode} compact={layout === 'roll'} />
+            {kind === 'barcode' ? (
+              <Barcode value={v.barcode} compact={layout === 'roll'} />
+            ) : (
+              <div className="label-codes">
+                <QrCode value={v.barcode} size={layout === 'roll' ? 52 : 64} />
+                {kind === 'both' ? <Barcode value={v.barcode} compact /> : <span className="label-code-text">{v.barcode}</span>}
+              </div>
+            )}
             <div className="label-price">
               {priceText(v)} {taxMode === 'incl' && (v.pricePaise || v.mrpPaise) ? <span className="small">(incl. of all taxes)</span> : null}
             </div>

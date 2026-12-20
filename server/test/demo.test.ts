@@ -35,38 +35,18 @@ describe('demo items', () => {
     const lookup = await owner.get(`/api/variants/search?q=formal&storeId=${storeId}`);
     expect(lookup.json().variants.length).toBeGreaterThan(0);
 
-    // Amit's Archraj Creation bill 2541 went in and matched its printed total of Rs 42,634.
-    const pb = await ctx.pool.query(
-      `SELECT p.total_cost_paise, p.printed_total_paise FROM purchases p JOIN suppliers s ON s.id = p.supplier_id WHERE s.gstin = '24BXIPA0730K1ZV' AND p.store_id = $1`,
-      [storeId],
-    );
-    expect(pb.rows).toHaveLength(1);
-    expect(Math.abs(pb.rows[0].total_cost_paise - 42_634_00)).toBeLessThanOrEqual(100);
-    // Sold at 10-15% over net (plus GST in an incl shop), max discount 2-4% on two designs only.
-    const ring = stock.rows.find((r) => r.name === 'Ring Ka King')!;
-    expect(ring.cost_paise).toBe(589_00);
-    const archraj = await ctx.pool.query(
-      `SELECT p.name, v.cost_paise, v.price_paise, v.max_discount_bp FROM variants v JOIN products p ON p.id = v.product_id
-        WHERE p.org_id = (SELECT org_id FROM stores WHERE id = $1) AND p.hsn = '540752'`,
-      [storeId],
-    );
-    expect(archraj.rows).toHaveLength(6);
-    for (const r of archraj.rows) {
-      const net = r.price_paise / 1.05; // incl shop: strip 5% GST
-      expect(net / r.cost_paise).toBeGreaterThanOrEqual(1.1);
-      expect(net / r.cost_paise).toBeLessThan(1.17); // 15% + rounding up to Rs 10
-    }
-    expect(archraj.rows.filter((r) => r.max_discount_bp > 0).map((r) => r.max_discount_bp).sort()).toEqual([200, 300]);
-
     // Five test sales went through, with stock taken off and one on khata.
     expect(res.json().bills).toBe(5);
     const bills = await ctx.pool.query(`SELECT count(*)::int AS n FROM bills WHERE store_id = $1`, [storeId]);
     expect(bills.rows[0].n).toBe(5);
-    const ringLeft = await ctx.pool.query(
-      `SELECT s.qty FROM stock_levels s JOIN variants v ON v.id = s.variant_id JOIN products p ON p.id = v.product_id WHERE p.name = 'Ring Ka King' AND s.store_id = $1`,
+    const shirtLeft = await ctx.pool.query(
+      `SELECT s.qty FROM stock_levels s JOIN variants v ON v.id = s.variant_id JOIN products p ON p.id = v.product_id
+        WHERE p.name = 'Cotton formal shirt' AND v.size = 'M' AND v.colour = 'Navy' AND s.store_id = $1`,
       [storeId],
     );
-    expect(ringLeft.rows[0].qty).toBe(10);
+    expect(shirtLeft.rows[0].qty).toBe(5); // 7 bought (M, Navy), 2 sold
+    // Only basic demo products: nothing from a real supplier's bill.
+    expect((await ctx.pool.query(`SELECT count(*)::int AS n FROM products WHERE hsn = '540752'`)).rows[0].n).toBe(0);
     const pooja = await ctx.pool.query(`SELECT khata_balance_paise FROM customers WHERE mobile = '9000000103' AND org_id = (SELECT org_id FROM stores WHERE id = $1)`, [storeId]);
     expect(pooja.rows[0].khata_balance_paise).toBeGreaterThan(0);
 

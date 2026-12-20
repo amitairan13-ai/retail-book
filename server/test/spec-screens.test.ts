@@ -111,3 +111,17 @@ describe('dashboard, stock screen and registers', () => {
     expect(full.totals).toMatchObject({ totalPaise: 262_500, qtyPcs: 3, gstPaise: 262_500 - taxable });
   });
 });
+
+describe('printed bill details', () => {
+  it('saves the top line, PAN and bank details and prints them on the bill', async () => {
+    const { client: owner, storeId } = await signupOwner(ctx.app);
+    expect((await owner.patch('/api/org', { pan: 'BAD' })).statusCode).toBe(400);
+    const res = await owner.patch('/api/org', { billHeader: '!! Shree Ganeshaya Namah !!', pan: 'abcde1234f', bankDetails: 'A/c 123 · HDFC · HDFC0000251' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().org).toMatchObject({ pan: 'ABCDE1234F', billHeader: '!! Shree Ganeshaya Namah !!' });
+    expect((await owner.get('/api/auth/me')).json().org.bankDetails).toBe('A/c 123 · HDFC · HDFC0000251');
+    const [v] = await makeProduct(owner, storeId, [10_000]);
+    const bill = await owner.post('/api/bills', { storeId, idempotencyKey: key(), lines: [{ variantId: v!.id, qty: 1 }], payments: cash(10_000) });
+    expect(bill.json().bill).toMatchObject({ billHeader: '!! Shree Ganeshaya Namah !!', pan: 'ABCDE1234F', bankDetails: 'A/c 123 · HDFC · HDFC0000251' });
+  });
+});

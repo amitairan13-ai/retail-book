@@ -15,7 +15,7 @@ export interface Store {
 
 export interface Me {
   user: { id: string; name: string; mobile: string; role: 'owner' | 'manager' | 'cashier'; storeId: string | null; mustChangePassword?: boolean };
-  org: { id: string; name: string; allowNegativeStock: boolean; billTerms?: string; taxMode?: 'incl' | 'excl' };
+  org: { id: string; name: string; allowNegativeStock: boolean; billTerms?: string; taxMode?: 'incl' | 'excl'; billHeader?: string; pan?: string; bankDetails?: string };
 }
 
 interface SessionValue {

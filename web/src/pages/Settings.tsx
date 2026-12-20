@@ -219,6 +219,10 @@ function BusinessCard() {
   const [neg, setNeg] = useState(me?.org.allowNegativeStock ?? false);
   const [terms, setTerms] = useState(me?.org.billTerms ?? '');
   const [taxMode, setTaxMode] = useState<'incl' | 'excl'>(me?.org.taxMode === 'excl' ? 'excl' : 'incl');
+  const [billHeader, setBillHeader] = useState(me?.org.billHeader ?? '');
+  const [pan, setPan] = useState(me?.org.pan ?? '');
+  const [bankDetails, setBankDetails] = useState(me?.org.bankDetails ?? '');
+  const panBad = pan !== '' && !/^[A-Z]{5}\d{4}[A-Z]$/.test(pan);
   return (
     <div className="card">
       <h2>Business</h2>
@@ -232,10 +236,17 @@ function BusinessCard() {
       <TaxModeChooser value={taxMode} onChange={setTaxMode} />
       <div className="field">
         <label htmlFor="bill-terms">Terms printed at the bottom of every bill</label>
-        <textarea id="bill-terms" rows={3} maxLength={600} value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="e.g. Exchange within 7 days with this bill and tags intact. No exchange on cut fabric or sale items." />
+        <textarea id="bill-terms" rows={3} maxLength={600} value={terms} onChange={(e) => setTerms(e.target.value)} placeholder={"One per line, e.g.\nExchange within 7 days with this bill and tags intact.\nNo exchange on cut fabric or sale items."} />
+      </div>
+      <h3>Printed bill</h3>
+      <p className="muted small">Shop phone and address come from the store (Stores above).</p>
+      <Field label="Line at the very top of the bill (optional)" value={billHeader} maxLength={80} placeholder="e.g. !! Shree Ganeshaya Namah !!" onChange={(e) => setBillHeader(e.target.value)} />
+      <div className="row2">
+        <Field label="PAN (optional)" value={pan} maxLength={10} placeholder="ABCDE1234F" onChange={(e) => setPan(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} error={panBad ? 'PAN is 10 characters, like ABCDE1234F' : null} />
+        <Field label="Bank details for payment (optional)" value={bankDetails} maxLength={200} placeholder="A/c 50200012345678 · HDFC Bank · HDFC0000251" onChange={(e) => setBankDetails(e.target.value)} />
       </div>
       <Alert>{error}</Alert>
-      <Button busy={busy} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms, taxMode }); await refresh(); })}>
+      <Button busy={busy} disabled={panBad} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms, taxMode, billHeader, pan, bankDetails }); await refresh(); })}>
         Save
       </Button>
     </div>
@@ -332,9 +343,8 @@ function DemoCard() {
     <div className="card">
       <h2>Demo items</h2>
       <p className="muted">
-        For testing. Enters the Archraj Creation bill no. 2541 (6 saree designs, ₹42,634 with 5% IGST) as a purchase and prices it 10-15% over cost, plus three sample
-        supplier bills (sarees, shirts in sizes and colours, kurtis, fabric by the metre, dupattas, jeans, kids wear, a blazer at 18%). Then makes 5 test sale bills with
-        made-up customers, one of them on khata. Can be added once.
+        For testing. Adds basic sample items through three sample supplier bills (sarees, shirts in sizes and colours, kurtis, fabric by the metre, dupattas, jeans,
+        kids wear, bedsheets, a blazer at 18%), with prices set. Then makes 5 test sale bills with made-up customers, one of them on khata. Can be added once.
       </p>
       {done !== null ? <Alert kind="success">{done.items} demo items added with stock, and {done.bills} test bills made. See Bills & returns, Khata and Reports.</Alert> : null}
       <Alert>{error}</Alert>

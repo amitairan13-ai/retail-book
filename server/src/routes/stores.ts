@@ -54,14 +54,23 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const body = parse(
       z.object({ name: name.optional(), allowNegativeStock: z.boolean().optional(), billTerms: z.string().trim().max(600, 'Keep the terms under 600 characters').optional(),
         taxMode: z.enum(['incl', 'excl']).optional(),
+        billHeader: z.string().trim().max(80, 'Keep the top line under 80 characters').optional(),
+        pan: z
+          .string()
+          .trim()
+          .toUpperCase()
+          .refine((v) => v === '' || /^[A-Z]{5}\d{4}[A-Z]$/.test(v), 'PAN must be 10 characters, like ABCDE1234F')
+          .optional(),
+        bankDetails: z.string().trim().max(200, 'Keep bank details under 200 characters').optional(),
       }),
       req.body,
     );
     const { rows } = await app.db.query(
       `UPDATE orgs SET name = COALESCE($2, name), allow_negative_stock = COALESCE($3, allow_negative_stock), bill_terms = COALESCE($4, bill_terms),
-              tax_mode = COALESCE($5, tax_mode)
-       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms", tax_mode AS "taxMode"`,
-      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null, body.taxMode ?? null],
+              tax_mode = COALESCE($5, tax_mode), bill_header = COALESCE($6, bill_header), pan = COALESCE($7, pan), bank_details = COALESCE($8, bank_details)
+       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock", bill_terms AS "billTerms", tax_mode AS "taxMode",
+                 bill_header AS "billHeader", pan, bank_details AS "bankDetails"`,
+      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null, body.billTerms ?? null, body.taxMode ?? null, body.billHeader ?? null, body.pan ?? null, body.bankDetails ?? null],
     );
     return { org: rows[0] };
   });

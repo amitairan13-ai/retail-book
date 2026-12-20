@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { get, patch, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { bpToPct, money, paiseToInput, qtyText, rate, toPaise, unitName, variantLabel, type Unit } from '../format';
 import { pctToBp } from '../../../server/src/gst';
+import { QrCode } from '../components/QrCode';
 
 const GST_RATES = [0, 500, 1200, 1800, 300, 2800];
 
@@ -45,7 +46,7 @@ export function ProductsPage() {
             <span className="muted">Enter a supplier bill under Purchases → New purchase, or add an item here.</span>
             {isOwner ? (
               <>
-                <span className="muted">Just testing? Load the Archraj Creation bill plus sample sarees, shirts, fabric and more, with 5 test sale bills.</span>
+                <span className="muted">Just testing? Load basic sample sarees, shirts, kurtis, fabric and more, with 5 test sale bills.</span>
                 <Button busy={demo.busy} onClick={() => void demo.run(async () => { await post('/demo/load-items', { storeId }); await reload(); })}>
                   Load demo items
                 </Button>
@@ -149,7 +150,7 @@ export function NewProductPage() {
         product: { name: p.name, category: p.category, brand: p.brand, hsn: p.hsn, gstRateBp: Number(p.gstRateBp), unit: p.unit, supplierId: p.supplierId || null },
         variants: vs,
       });
-      navigate(`/products/${res.product.id}`);
+      navigate(`/products/${res.product.id}?new=1`);
     });
   };
 
@@ -257,6 +258,8 @@ export function ProductDetailPage() {
   const { id } = useParams();
   const { stores, canManage } = useSession();
   const { data, error, loading, reload } = useLoad(() => get(`/products/${id}`), [id]);
+  const [params] = useSearchParams();
+  const isNew = params.get('new') === '1';
   const [editing, setEditing] = useState<any | null>(null);
   const [adding, setAdding] = useState(false);
   const [editingItem, setEditingItem] = useState(false);
@@ -295,6 +298,11 @@ export function ProductDetailPage() {
       <p className="muted">
         {[unitName[p.unit as Unit] ?? '', p.brand, p.category, p.hsn && `HSN ${p.hsn}`, `GST ${rate(p.gstRateBp)}`, p.supplierName && `Supplier ${p.supplierName}`].filter(Boolean).join(' · ')}
       </p>
+      {isNew ? (
+        <Alert kind="success">
+          Item saved. Each size / colour below has its own barcode and QR code, ready to print and scan at billing.
+        </Alert>
+      ) : null}
       <SizeColourGrid product={p} />
       <div className="table-wrap">
         <table>
@@ -333,6 +341,31 @@ export function ProductDetailPage() {
             ))}
           </tbody>
         </table>
+      </div>
+      <div className={`card qr-card ${isNew ? 'qr-card-new' : ''}`} id="qr-codes">
+        <div className="qr-card-head">
+          <h2>QR codes</h2>
+          <div className="row-actions">
+            <Link className="btn btn-secondary" to={`/labels?product=${p.id}`} onClick={() => localStorage.setItem('rb.labelCode', 'qr')}>
+              Print QR labels
+            </Link>
+          </div>
+        </div>
+        <p className="muted small">Scan with the billing camera button or a 2D (QR) scanner: it adds the item just like its barcode.</p>
+        <div className="qr-grid">
+          {p.variants
+            .filter((v: any) => v.active && v.barcode)
+            .map((v: any) => (
+              <figure key={v.id} className="qr-tile">
+                <QrCode value={v.barcode} size={112} label={`QR code for ${p.name} ${variantLabel(v)}`} />
+                <figcaption>
+                  <strong>{variantLabel(v) || p.name}</strong>
+                  <span className="mono small">{v.barcode}</span>
+                  <span className="small">{v.pricePaise > 0 ? `${money(v.pricePaise)}${p.unit === 'm' ? ' /m' : ''}` : 'price not set'}</span>
+                </figcaption>
+              </figure>
+            ))}
+        </div>
       </div>
       {editingItem ? <ItemModal product={p} onClose={() => setEditingItem(false)} onSaved={() => { setEditingItem(false); void reload(); }} /> : null}
       {editing ? <VariantModal productId={p.id} variant={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void reload(); }} /> : null}
