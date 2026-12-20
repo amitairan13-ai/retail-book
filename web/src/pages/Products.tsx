@@ -278,6 +278,7 @@ export function ProductDetailPage() {
       <p className="muted">
         {[unitName[p.unit as Unit] ?? '', p.brand, p.category, p.hsn && `HSN ${p.hsn}`, `GST ${rate(p.gstRateBp)}`, p.supplierName && `Supplier ${p.supplierName}`].filter(Boolean).join(' · ')}
       </p>
+      <SizeColourGrid product={p} />
       <div className="table-wrap">
         <table>
           <thead>
@@ -434,5 +435,73 @@ function ItemModal({ product, onClose, onSaved }: { product: any; onClose: () =>
         </Button>
       </div>
     </Modal>
+  );
+}
+
+/** Stock at a glance: colours down, sizes across, for the store being worked on (all stores for the owner's total). */
+function SizeColourGrid({ product: p }: { product: any }) {
+  const { storeId, stores } = useSession();
+  const [scope, setScope] = useState<'here' | 'all'>('here');
+  const live = p.variants.filter((v: any) => v.active);
+  const sizes: string[] = [...new Set<string>(live.map((v: any) => v.size || '–'))];
+  const colours: string[] = [...new Set<string>(live.map((v: any) => v.colour || '–'))];
+  if (live.length < 2 || (sizes.length < 2 && colours.length < 2)) return null;
+  const qtyOf = (v: any) =>
+    scope === 'all' ? v.stock.reduce((a: number, s: any) => a + s.qty, 0) : (v.stock.find((s: any) => s.storeId === storeId)?.qty ?? 0);
+  const cell = (size: string, colour: string) => live.find((v: any) => (v.size || '–') === size && (v.colour || '–') === colour);
+  const storeName = stores.find((s) => s.id === storeId)?.name ?? 'this store';
+  return (
+    <div className="card">
+      <div className="grid-head">
+        <h2>Stock by size and colour</h2>
+        {stores.filter((s) => s.active).length > 1 ? (
+          <div className="seg" role="group" aria-label="Which stores">
+            <button type="button" className={scope === 'here' ? 'on' : ''} aria-pressed={scope === 'here'} onClick={() => setScope('here')}>
+              {storeName}
+            </button>
+            <button type="button" className={scope === 'all' ? 'on' : ''} aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
+              All stores
+            </button>
+          </div>
+        ) : null}
+      </div>
+      <div className="table-wrap">
+        <table className="size-grid" aria-label="Stock by size and colour">
+          <thead>
+            <tr>
+              <th>Colour \ Size</th>
+              {sizes.map((z) => (
+                <th key={z} className="num">
+                  {z}
+                </th>
+              ))}
+              <th className="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {colours.map((c) => {
+              const row = sizes.map((z) => cell(z, c));
+              const total = row.reduce((a, v) => a + (v ? qtyOf(v) : 0), 0);
+              return (
+                <tr key={c}>
+                  <th scope="row">{c}</th>
+                  {row.map((v, i) => {
+                    const q = v ? qtyOf(v) : null;
+                    return (
+                      <td key={i} className={`num ${q === null ? 'muted' : q <= 0 ? 'warn-text' : ''}`}>
+                        {q === null ? '·' : qtyText(q, p.unit)}
+                      </td>
+                    );
+                  })}
+                  <td className="num">
+                    <strong>{qtyText(total, p.unit)}</strong>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

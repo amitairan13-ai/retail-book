@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { get, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, useAction, useDebounced, useLoad, downloadCsv } from '../components/ui';
-import { dateTime, money, variantLabel } from '../format';
+import { dateTime, metresToCm, money, qtyNumber, qtyText, variantLabel } from '../format';
 
 const KIND: Record<string, string> = {
   purchase: 'Purchase',
@@ -25,18 +25,26 @@ export function StockPage() {
   const { data, error, loading, reload } = useLoad(() => get(`/stock${qs({ storeId, q: dq, lowOnly, page, pageSize: 50 })}`), [storeId, dq, lowOnly, page]);
   const storeName = stores.find((s) => s.id === storeId)?.name;
 
-  const exportCsv = async () => {
-    const all = await get(`/stock${qs({ storeId, q: dq, lowOnly, page: 1, pageSize: 200 })}`);
-    downloadCsv(`stock-${storeName ?? 'store'}.csv`, [
-      ['Product', 'Size', 'Colour', 'SKU', 'Barcode', 'Qty', 'Reorder at', 'Price'],
-      ...all.items.map((i: any) => [i.productName, i.size, i.colour, i.sku, i.barcode, i.qty, i.reorderLevel, (i.pricePaise / 100).toFixed(2)]),
-    ]);
-  };
+  const exporting = useAction();
+  const exportCsv = () =>
+    void exporting.run(async () => {
+      // Every page, not just the first 200 rows.
+      const items: any[] = [];
+      for (let p = 1; p <= 500; p++) {
+        const r = await get(`/stock${qs({ storeId, q: dq, lowOnly, page: p, pageSize: 200 })}`);
+        items.push(...r.items);
+        if (items.length >= r.total || r.items.length === 0) break;
+      }
+      downloadCsv(`stock-${storeName ?? 'store'}.csv`, [
+        ['Product', 'Size', 'Colour', 'SKU', 'Barcode', 'Unit', 'Qty', 'Reorder at', 'Price'],
+        ...items.map((i: any) => [i.productName, i.size, i.colour, i.sku, i.barcode, i.unit === 'm' ? 'metre' : 'piece', qtyNumber(i.qty, i.unit), qtyNumber(i.reorderLevel, i.unit), (i.pricePaise / 100).toFixed(2)]),
+      ]);
+    });
 
   return (
     <div>
       <PageHead title={`Stock · ${storeName ?? ''}`}>
-        <Button variant="secondary" onClick={() => void exportCsv()}>
+        <Button variant="secondary" busy={exporting.busy} onClick={exportCsv}>
           Download CSV
         </Button>
       </PageHead>
@@ -47,6 +55,7 @@ export function StockPage() {
         </label>
       </div>
       <Alert onRetry={reload}>{error}</Alert>
+      <Alert>{exporting.error}</Alert>
       {loading && !data ? (
         <Loading />
       ) : data?.items.length === 0 ? (
@@ -71,8 +80,8 @@ export function StockPage() {
                       {i.productName} <span className="muted">{variantLabel(i)}</span>
                     </td>
                     <td>{i.sku}</td>
-                    <td className={`num ${i.qty <= i.reorderLevel ? 'warn-text' : ''}`}>{i.qty}</td>
-                    <td className="num">{i.reorderLevel}</td>
+                    <td className={`num ${i.qty <= i.reorderLevel ? 'warn-text' : ''}`}>{qtyText(i.qty, i.unit)}</td>
+                    <td className="num">{qtyText(i.reorderLevel, i.unit)}</td>
                     <td className="actions">
                       <button className="link" onClick={() => setCounting(i)}>
                         Count
@@ -96,22 +105,31 @@ export function StockPage() {
 }
 
 function CountModal({ item, storeId, onClose, onDone }: { item: any; storeId: string | null; onClose: () => void; onDone: () => void }) {
-  const [counted, setCounted] = useState(String(Math.max(0, item.qty)));
+  const metre = item.unit === 'm';
+  const [counted, setCounted] = useState(metre ? qtyNumber(Math.max(0, item.qty), 'm') : String(Math.max(0, item.qty)));
+  // Metres are stored in centimetres (2.75 m = 275).
+  const countedQty = metre ? (/^0*(\.0*)?$/.test(counted.trim()) && counted.trim() !== '' ? 0 : metresToCm(counted)) : counted === '' ? null : Number(counted);
   const [reason, setReason] = useState('Stock count');
   const { busy, error, run } = useAction();
   return (
     <Modal title={`Count: ${item.productName} ${variantLabel(item)}`} onClose={onClose}>
       <p>
-        The system shows <strong>{item.qty}</strong>. Enter what is actually on the shelf.
+        The system shows <strong>{qtyText(item.qty, item.unit)}</strong>. Enter what is actually on the shelf.
       </p>
-      <Field label="Counted quantity" inputMode="numeric" value={counted} onChange={(e) => setCounted(e.target.value.replace(/\D/g, ''))} />
+      <Field
+        label={metre ? 'Counted metres' : 'Counted quantity'}
+        inputMode={metre ? 'decimal' : 'numeric'}
+        value={counted}
+        onChange={(e) => setCounted(metre ? e.target.value : e.target.value.replace(/\D/g, ''))}
+        error={counted !== '' && countedQty === null ? 'Enter metres like 42 or 42.5' : null}
+      />
       <Field label="Reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} hint="e.g. Stock count, Damaged, Lost" />
       <Alert>{error}</Alert>
       <div className="modal-actions">
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button busy={busy} disabled={counted === ''} onClick={() => void run(async () => { await post('/stock/adjust', { storeId, variantId: item.variantId, countedQty: Number(counted), reason }); onDone(); })}>
+        <Button busy={busy} disabled={countedQty === null} onClick={() => void run(async () => { await post('/stock/adjust', { storeId, variantId: item.variantId, countedQty, reason }); onDone(); })}>
           Save count
         </Button>
       </div>
@@ -136,7 +154,7 @@ function HistoryModal({ item, storeId, onClose }: { item: any; storeId: string |
                     {KIND[m.kind] ?? m.kind}
                     {m.note ? <div className="muted small">{m.note}</div> : null}
                   </td>
-                  <td className={`num ${m.qtyChange < 0 ? 'warn-text' : ''}`}>{m.qtyChange > 0 ? `+${m.qtyChange}` : m.qtyChange}</td>
+                  <td className={`num ${m.qtyChange < 0 ? 'warn-text' : ''}`}>{m.qtyChange > 0 ? '+' : ''}{qtyText(m.qtyChange, item.unit)}</td>
                   <td className="small muted">{m.userName}</td>
                 </tr>
               ))}
