@@ -21,6 +21,7 @@ import { SettingsPage } from './pages/Settings';
 import { LabelsPage } from './pages/Labels';
 import { ForcePasswordChange } from './pages/ForcePasswordChange';
 import { OfflineBillPage, OfflineBillsPage, SyncBadge } from './pages/Offline';
+import { reloadToNewVersion, useNewVersion } from './update';
 
 type Role = 'owner' | 'manager' | 'cashier';
 const ALL: Role[] = ['owner', 'manager', 'cashier'];
@@ -72,6 +73,7 @@ export function App() {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('rb.nav') === 'rail');
   const [moreOpen, setMoreOpen] = useState(false);
   const installable = useInstall();
+  const newVersion = useNewVersion();
   useEffect(() => setMoreOpen(false), [location.pathname]);
 
   if (loading) return <Loading label="Opening Retail Book…" />;
@@ -164,6 +166,14 @@ export function App() {
       </nav>
 
       <main className="content">
+        {newVersion ? (
+          <div className="alert alert-info update-bar no-print" role="status">
+            <span>A new version of Retail Book is ready.</span>
+            <button className="btn btn-primary" onClick={() => void reloadToNewVersion()}>
+              Update now
+            </button>
+          </div>
+        ) : null}
         <ErrorBoundary resetKey={location.pathname}>
           {!storeId ? <div className="alert alert-warn">No active store. Add a store in Settings to start billing.</div> : null}
           <Routes>

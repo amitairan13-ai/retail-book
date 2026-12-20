@@ -408,3 +408,5 @@ td.actions { white-space: nowrap; text-align: right; }
 .grid-head h2 { margin: 0; }
 .size-grid th[scope='row'] { text-align: left; font-weight: 600; }
 .size-grid td, .size-grid th { white-space: nowrap; }
+
+.update-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
