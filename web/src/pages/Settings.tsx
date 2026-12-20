@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { TaxModeChooser } from '../components/TaxMode';
-import { get, patch, post } from '../api';
+import { get, patch, post, qs } from '../api';
 import { useSession, type Store } from '../session';
 import { Alert, Button, Field, Loading, Modal, PageHead, Select, useAction, useLoad } from '../components/ui';
 import { roleName } from '../format';
@@ -15,6 +15,7 @@ export function SettingsPage() {
           <StoresCard />
           <UsersCard />
           <BusinessCard />
+          <BillNumberCard />
           <BackupCard />
           <DemoCard />
         </>
@@ -237,6 +238,46 @@ function BusinessCard() {
       <Button busy={busy} onClick={() => void run(async () => { await patch('/org', { name, allowNegativeStock: neg, billTerms: terms, taxMode }); await refresh(); })}>
         Save
       </Button>
+    </div>
+  );
+}
+
+/** Where the next bill number continues from (this financial year, this store). */
+function BillNumberCard() {
+  const { storeId, isOwner } = useSession();
+  const { data, reload } = useLoad(() => (storeId ? get(`/bills/next-no${qs({ storeId })}`) : Promise.resolve(null)), [storeId]);
+  const [next, setNext] = useState('');
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  if (!isOwner || !data) return null;
+  return (
+    <div className="card">
+      <h2>Next bill number</h2>
+      <p className="muted small">
+        The next bill will be <strong>{data.prefix}{data.next}</strong>. To continue from your old bill book, type the number to start from. A number can never be used twice. The cashier can also change the number on a single bill at the counter.
+      </p>
+      <div className="row2">
+        <Field label="Next bill no." inputMode="numeric" maxLength={7} value={next} placeholder={String(data.next)} onChange={(e) => { setNext(e.target.value.replace(/\D/g, '')); setSaved(false); }} />
+        <div className="field">
+          <span className="sr-only">Save</span>
+          <Button
+            busy={busy}
+            disabled={!next}
+            onClick={() =>
+              void run(async () => {
+                await patch('/bills/next-no', { storeId, next: Number(next) });
+                setNext('');
+                setSaved(true);
+                await reload();
+              })
+            }
+          >
+            Set number
+          </Button>
+        </div>
+      </div>
+      {saved ? <Alert kind="success">Saved. The next bill gets this number.</Alert> : null}
+      <Alert>{error}</Alert>
     </div>
   );
 }

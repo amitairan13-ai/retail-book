@@ -119,13 +119,25 @@ export async function purchaseRoutes(app: FastifyInstance): Promise<void> {
               (SELECT coalesce(sum(pl.qty), 0)::int FROM purchase_lines pl JOIN variants v ON v.id = pl.variant_id JOIN products pr ON pr.id = v.product_id
                 WHERE pl.purchase_id = p.id AND coalesce(pl.unit, pr.unit) = 'm') AS "totalCm",
               (SELECT sum(qty)::int FROM purchase_lines pl WHERE pl.purchase_id = p.id) AS "totalQty",
+              p.net_paise AS "taxablePaise", (p.cgst_paise + p.sgst_paise + p.igst_paise) AS "gstPaise", p.supplier_bill_date AS "supplierBillDate",
               count(*) OVER() AS total
          FROM purchases p JOIN stores st ON st.id = p.store_id LEFT JOIN suppliers s ON s.id = p.supplier_id JOIN users u ON u.id = p.created_by
         WHERE p.org_id = $1 AND ($2::uuid IS NULL OR p.store_id = $2)
         ORDER BY p.created_at DESC LIMIT $3 OFFSET $4`,
       [user.orgId, storeId, q.pageSize, (q.page - 1) * q.pageSize],
     );
-    return { total: rows[0]?.total ?? 0, purchases: rows.map(({ total: _t, ...r }) => r) };
+    // Purchase register totals (all purchases in the filter, not just this page).
+    const sums = await app.db.query(
+      `SELECT COALESCE(sum(p.net_paise), 0) AS taxable, COALESCE(sum(p.cgst_paise + p.sgst_paise + p.igst_paise), 0) AS gst, COALESCE(sum(p.total_cost_paise), 0) AS total
+         FROM purchases p WHERE p.org_id = $1 AND ($2::uuid IS NULL OR p.store_id = $2)`,
+      [user.orgId, storeId],
+    );
+    const t = sums.rows[0]!;
+    return {
+      total: rows[0]?.total ?? 0,
+      totals: { taxablePaise: Number(t.taxable), gstPaise: Number(t.gst), totalPaise: Number(t.total) },
+      purchases: rows.map(({ total: _t, ...r }) => r),
+    };
   });
 
   app.get('/purchases/:id', async (req) => {

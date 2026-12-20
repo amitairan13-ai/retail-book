@@ -9,7 +9,8 @@ import { AuthPage } from './pages/Auth';
 import { BillingPage } from './pages/Billing';
 import { BillsPage, BillDetailPage } from './pages/Bills';
 import { ProductsPage, ProductDetailPage, NewProductPage } from './pages/Products';
-import { StockPage } from './pages/Stock';
+import { StockPage, StockItemsPage } from './pages/Stock';
+import { DashboardPage } from './pages/Dashboard';
 import { PurchasesPage, NewPurchasePage } from './pages/Purchases';
 import { NewPurchaseBillPage, PurchaseBillPage } from './pages/PurchaseBill';
 import { SuppliersPage, SupplierLedgerPage } from './pages/Suppliers';
@@ -27,24 +28,24 @@ import { deviceId } from './offline';
 type Role = 'owner' | 'manager' | 'cashier';
 const ALL: Role[] = ['owner', 'manager', 'cashier'];
 const MGR: Role[] = ['owner', 'manager'];
-// Same order as the counter design: selling first, then stock, money, reports.
+// The spec's top navigation, in its order; extra screens sit under "More".
 const NAV: { to: string; label: string; icon: string; roles: Role[] }[] = [
+  { to: '/dashboard', label: 'Dashboard', icon: 'reports', roles: MGR },
   { to: '/billing', label: 'Billing', icon: 'billing', roles: ALL },
-  { to: '/bills', label: 'Bills & returns', icon: 'bills', roles: ALL },
-  { to: '/products', label: 'Items & stock', icon: 'products', roles: ALL },
-  { to: '/purchases', label: 'Purchases', icon: 'purchases', roles: MGR },
+  { to: '/purchases', label: 'Purchase', icon: 'purchases', roles: MGR },
+  { to: '/stock', label: 'Stock', icon: 'stock', roles: ALL },
   { to: '/suppliers', label: 'Suppliers', icon: 'customers', roles: MGR },
-  { to: '/khata', label: 'Khata (udhaar)', icon: 'bills', roles: ALL },
+  { to: '/khata', label: 'Khata', icon: 'bills', roles: ALL },
+  { to: '/bills', label: 'Sales register', icon: 'bills', roles: ALL },
+  { to: '/settings', label: 'Settings', icon: 'settings', roles: ALL },
+  { to: '/products', label: 'Items (add / edit)', icon: 'products', roles: ALL },
   { to: '/customers', label: 'Customers', icon: 'customers', roles: ALL },
-  { to: '/stock', label: 'Stock count', icon: 'stock', roles: MGR },
+  { to: '/stock-count', label: 'Stock count', icon: 'stock', roles: MGR },
   { to: '/transfers', label: 'Transfers', icon: 'transfers', roles: MGR },
   { to: '/reports', label: 'Reports & GSTR', icon: 'reports', roles: MGR },
-  { to: '/settings', label: 'Settings', icon: 'settings', roles: ALL },
 ];
-// The counter design's tabs; the rest sit under "More" so the bar never overflows.
-const TOP_TABS = ['/billing', '/bills', '/products', '/purchases', '/khata', '/reports'];
-const MOBILE_TABS = ['/billing', '/bills', '/products', '/khata'];
-
+const TOP_TABS = ['/dashboard', '/billing', '/purchases', '/stock', '/suppliers', '/khata', '/bills', '/settings'];
+const MOBILE_TABS = ['/billing', '/bills', '/stock', '/khata'];
 
 function useInstall() {
   const [, force] = useState(0);
@@ -83,6 +84,8 @@ export function App() {
   }
   if (me.user.mustChangePassword) return <ForcePasswordChange />;
   const role = me.user.role;
+  // The app opens on the dashboard (cashiers, who cannot see shop totals, open on billing).
+  const home = role === 'cashier' ? '/billing' : '/dashboard';
   const flat = NAV.filter((i) => i.roles.includes(role));
   const topMore = flat.filter((n) => !TOP_TABS.includes(n.to));
   const tabs = flat.filter((i) => MOBILE_TABS.includes(i.to));
@@ -188,7 +191,8 @@ export function App() {
         <ErrorBoundary resetKey={location.pathname}>
           {!storeId ? <div className="alert alert-warn">No active store. Add a store in Settings to start billing.</div> : null}
           <Routes>
-            <Route path="/" element={<Navigate to="/billing" replace />} />
+            <Route path="/" element={<Navigate to={home} replace />} />
+            <Route path="/dashboard" element={role === 'cashier' ? <Navigate to="/billing" replace /> : <DashboardPage />} />
             <Route path="/billing" element={<BillingPage />} />
             <Route path="/bills" element={<BillsPage />} />
             <Route path="/bills/offline/:key" element={<OfflineBillPage />} />
@@ -198,7 +202,8 @@ export function App() {
             <Route path="/products/new" element={<NewProductPage />} />
             <Route path="/products/:id" element={<ProductDetailPage />} />
             <Route path="/labels" element={<LabelsPage />} />
-            <Route path="/stock" element={<StockPage />} />
+            <Route path="/stock" element={<StockItemsPage />} />
+            <Route path="/stock-count" element={<StockPage />} />
             <Route path="/purchases" element={<PurchasesPage />} />
             <Route path="/purchases/new" element={<NewPurchaseBillPage />} />
             <Route path="/purchases/restock" element={<NewPurchasePage />} />
@@ -212,7 +217,7 @@ export function App() {
             <Route path="/customers/:id" element={<CustomerDetailPage />} />
             <Route path="/reports" element={<ReportsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<Navigate to="/billing" replace />} />
+            <Route path="*" element={<Navigate to={home} replace />} />
           </Routes>
         </ErrorBoundary>
       </main>

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { get, newKey, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Field, Loading, Modal, PageHead, Select, errorText, useAction, useDebounced, useLoad } from '../components/ui';
+import { PurchaseTabs } from './Purchases';
 import { bpToPct, dateOnly, metresToCm, money, paiseToInput, qtyText, rate, todayIst, toPaise, type Unit } from '../format';
 import { computePurchase, earningPerUnit, pctToBp, priceFromMarkup, type PurchaseTotals } from '../../../server/src/gst';
 import { stateName } from '../../../server/src/states';
@@ -145,8 +146,12 @@ export function NewPurchaseBillPage() {
 
   return (
     <div>
-      <PageHead title="New purchase" />
+      <PageHead title="Purchase" />
+      <PurchaseTabs />
       <div className="card">
+        <h2 className="sec-title">
+          <span className="sec-no">1</span> Supplier &amp; bill details
+        </h2>
         <div className="purchase-head">
           <div>
             <Select label="Supplier" value={supplierId} onChange={(e) => pickSupplier(e.target.value)}>
@@ -183,6 +188,9 @@ export function NewPurchaseBillPage() {
       </div>
 
       <div className="card">
+        <h2 className="sec-title">
+          <span className="sec-no">2</span> Items
+        </h2>
         <div className="table-wrap">
           <table className="edit-table purchase-lines">
             <thead>
@@ -281,7 +289,12 @@ export function NewPurchaseBillPage() {
 
       <div className="purchase-foot">
         <div className={`card ${hasDiscount === null && filled.length ? 'attention' : ''}`}>
-          <h2>Did you get a discount on this bill?</h2>
+          <h2 className="sec-title">
+            <span className="sec-no">3</span> Discount &amp; check
+          </h2>
+          <p className="q-line">
+            <strong>Did you get a discount on this bill?</strong>
+          </p>
           <div className="seg big-seg" role="group" aria-label="Discount on this bill">
             <button ref={discountYes} type="button" className={hasDiscount === 'yes' ? 'on' : ''} aria-pressed={hasDiscount === 'yes'} onClick={() => setHasDiscount('yes')}>
               Yes
@@ -302,6 +315,7 @@ export function NewPurchaseBillPage() {
           ) : null}
         </div>
         <div className="card">
+          <h2>Purchase summary</h2>
           <dl className="totals">
             <dt>Items</dt>
             <dd>{[pcs ? `${pcs} pc` : '', cm ? qtyText(cm, 'm') : ''].filter(Boolean).join(' + ') || '–'}</dd>
@@ -313,18 +327,20 @@ export function NewPurchaseBillPage() {
                 <dd>−{money(t.discount)}</dd>
               </>
             ) : null}
-            <dt>Net amount</dt>
+            <dt>Taxable value</dt>
             <dd>{t ? money(t.net) : '–'}</dd>
             {t ? (
               interState ? (
                 <>
-                  <dt>IGST (input credit)</dt>
+                  <dt>IGST</dt>
                   <dd>{money(t.igst)}</dd>
                 </>
               ) : (
                 <>
-                  <dt>CGST + SGST (input credit)</dt>
-                  <dd>{money(t.cgst + t.sgst)}</dd>
+                  <dt>CGST</dt>
+                  <dd>{money(t.cgst)}</dd>
+                  <dt>SGST</dt>
+                  <dd>{money(t.sgst)}</dd>
                 </>
               )
             ) : null}

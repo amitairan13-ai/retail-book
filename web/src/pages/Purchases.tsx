@@ -1,10 +1,24 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { get, post, qs } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Empty, Field, Loading, Modal, PageHead, Pager, Select, useAction, useLoad } from '../components/ui';
 import { ItemPicker } from '../components/ItemPicker';
-import { dateTime, metresToCm, money, qtyText, paiseToInput, toPaise, variantLabel } from '../format';
+import { dateOnly, dateTime, metresToCm, money, qtyText, paiseToInput, toPaise, variantLabel } from '../format';
+
+/** The spec's two tabs on the Purchase screen. */
+export function PurchaseTabs() {
+  return (
+    <div className="tabs no-print" role="tablist" aria-label="Purchase">
+      <NavLink to="/purchases/new" role="tab" className={({ isActive }) => (isActive ? 'on' : '')}>
+        New purchase
+      </NavLink>
+      <NavLink to="/purchases" end role="tab" className={({ isActive }) => (isActive ? 'on' : '')}>
+        Purchase register
+      </NavLink>
+    </div>
+  );
+}
 
 export function PurchasesPage() {
   const { storeId } = useSession();
@@ -12,7 +26,7 @@ export function PurchasesPage() {
   const { data, error, loading, reload } = useLoad(() => get(`/purchases${qs({ storeId, page, pageSize: 50 })}`), [storeId, page]);
   return (
     <div>
-      <PageHead title="Purchases">
+      <PageHead title="Purchase">
         <Link className="btn btn-secondary" to="/purchases/restock" title="Add more stock of items you already have, without a full supplier bill">
           Quick restock
         </Link>
@@ -20,6 +34,7 @@ export function PurchasesPage() {
           New purchase
         </Link>
       </PageHead>
+      <PurchaseTabs />
       <Alert onRetry={reload}>{error}</Alert>
       {loading && !data ? (
         <Loading />
@@ -28,16 +43,17 @@ export function PurchasesPage() {
       ) : data ? (
         <>
           <div className="table-wrap">
-            <table>
+            <table className="register">
               <thead>
                 <tr>
-                  <th>No.</th>
+                  <th>Entry no.</th>
                   <th>Date</th>
                   <th>Supplier</th>
-                  <th>Their invoice</th>
+                  <th>Their bill no.</th>
                   <th className="num">Items</th>
-                  <th className="num">Cost</th>
-                  <th>By</th>
+                  <th className="num">Taxable</th>
+                  <th className="num">GST</th>
+                  <th className="num">Total</th>
                 </tr>
               </thead>
               <tbody>
@@ -46,15 +62,28 @@ export function PurchasesPage() {
                     <td>
                       <Link to={`/purchases/${p.id}`}>{p.purchaseNo ? `P-${p.purchaseNo}` : 'View'}</Link>
                     </td>
-                    <td>{dateTime(p.createdAt)}</td>
+                    <td>{p.supplierBillDate ? dateOnly(p.supplierBillDate) : dateTime(p.createdAt)}</td>
                     <td>{p.supplierName ?? <span className="muted">–</span>}</td>
-                    <td>{p.supplierInvoiceNo}</td>
+                    <td>{p.supplierInvoiceNo || <span className="muted">–</span>}</td>
                     <td className="num">{[p.totalPcs ? `${p.totalPcs} pc` : '', p.totalCm ? qtyText(p.totalCm, 'm') : ''].filter(Boolean).join(' + ') || '–'}</td>
-                    <td className="num">{money(p.totalCostPaise)}</td>
-                    <td>{p.createdBy}</td>
+                    <td className="num">{p.taxablePaise ? money(p.taxablePaise) : '–'}</td>
+                    <td className="num">{p.gstPaise ? money(p.gstPaise) : '–'}</td>
+                    <td className="num">
+                      <strong>{money(p.totalCostPaise)}</strong>
+                    </td>
                   </tr>
                 ))}
               </tbody>
+              {data.totals ? (
+                <tfoot>
+                  <tr>
+                    <th colSpan={5}>Total ({data.total} purchases)</th>
+                    <th className="num">{money(data.totals.taxablePaise)}</th>
+                    <th className="num">{money(data.totals.gstPaise)}</th>
+                    <th className="num">{money(data.totals.totalPaise)}</th>
+                  </tr>
+                </tfoot>
+              ) : null}
             </table>
           </div>
           <Pager page={page} pageSize={50} total={data.total} onPage={setPage} />

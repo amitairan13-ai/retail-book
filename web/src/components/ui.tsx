@@ -192,8 +192,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
     if (this.state.error) {
       return (
         <div className="crash">
-          <h2>This screen hit a problem</h2>
-          <p>Your data is safe. Reload the screen to continue.</p>
+          <h2>Something went wrong. Your data is safe.</h2>
+          <p>Reload the screen to continue. Bills and items already saved are not affected.</p>
           <Button onClick={() => window.location.reload()}>Reload</Button>
         </div>
       );
