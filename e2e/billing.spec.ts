@@ -276,7 +276,7 @@ test('purchase bill from another-state supplier: IGST, 2% discount, matches ₹3
   await page.getByRole('button', { name: 'Save prices & print labels' }).click();
 
   // 40 + 30 pieces get a label each; the fabric roll gets one.
-  await expect(page.getByRole('heading', { name: 'Print barcode labels' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Print labels (barcode / QR)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Print 71 labels' })).toBeVisible();
 
   await go(page, 'Purchase');

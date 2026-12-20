@@ -10,7 +10,7 @@ import { parse, uuid } from '../validate.js';
 // through the same purchase and pricing steps a real shop uses, so every rule is respected:
 // GST from the supplier, HSN on every line, stock movements, costs, barcodes.
 
-const DEMO_GSTINS = ['24BXIPA0730K1ZV', '24AADCS1234F1Z2', '07AAGFD5678K1Z9', '27AACCM9012P1Z4'];
+const DEMO_GSTINS = ['24AADCS1234F1Z2', '07AAGFD5678K1Z9', '27AACCM9012P1Z4'];
 
 interface DemoLine { name: string; variant: string; unit: 'pc' | 'm'; hsn: string; qty: number; rate: number; category: string; maxDisc: number; markupBp?: number }
 interface DemoBill { supplier: { name: string; gstin: string; gstRateBp: number; creditDays: number; transporter: string }; billNo: string; billDate?: string; discountBp: number; printedTotalPaise?: number; markupBp: number; lines: DemoLine[] }
@@ -22,26 +22,8 @@ const shirts: DemoLine[] = ['S', 'M', 'L', 'XL', 'XXL'].flatMap((size, i) =>
 );
 
 const BILLS: DemoBill[] = [
-  // Amit's real supplier bill (Archraj Creation, Surat, bill 2541 of 19 Dec 2026), entered line by line.
-  // Sold at 10-15% over the net cost; two designs allow a 2-4% counter discount.
   {
-    supplier: { name: 'Archraj Creation, Surat', gstin: DEMO_GSTINS[0]!, gstRateBp: 500, creditDays: 30, transporter: 'Maa Annapurna Transport' },
-    billNo: '2541',
-    billDate: '2026-12-19',
-    discountBp: 0,
-    printedTotalPaise: 42_634_00,
-    markupBp: 1200,
-    lines: [
-      { name: 'Ring Ka King', variant: '', unit: 'pc', hsn: '540752', qty: 12, rate: 589, category: 'Sarees', maxDisc: 300, markupBp: 1000 },
-      { name: 'Queen Of Hunny', variant: '', unit: 'pc', hsn: '540752', qty: 12, rate: 764, category: 'Sarees', maxDisc: 0, markupBp: 1200 },
-      { name: 'Sacchi Kahani', variant: '', unit: 'pc', hsn: '540752', qty: 12, rate: 639, category: 'Sarees', maxDisc: 0, markupBp: 1500 },
-      { name: 'Capcut-3', variant: '', unit: 'pc', hsn: '540752', qty: 15, rate: 639, category: 'Sarees', maxDisc: 0, markupBp: 1300 },
-      { name: 'Positive Action', variant: '', unit: 'pc', hsn: '540752', qty: 5, rate: 924, category: 'Sarees', maxDisc: 0, markupBp: 1100 },
-      { name: 'Jambudweep', variant: '', unit: 'pc', hsn: '540752', qty: 5, rate: 499, category: 'Sarees', maxDisc: 200, markupBp: 1400 },
-    ],
-  },
-  {
-    supplier: { name: 'Shree Ganesh Textiles, Surat', gstin: DEMO_GSTINS[1]!, gstRateBp: 500, creditDays: 30, transporter: 'VRL Logistics' },
+    supplier: { name: 'Shree Ganesh Textiles, Surat', gstin: DEMO_GSTINS[0]!, gstRateBp: 500, creditDays: 30, transporter: 'VRL Logistics' },
     billNo: 'SGT/1187',
     discountBp: 200,
     markupBp: 6000,
@@ -60,7 +42,7 @@ const BILLS: DemoBill[] = [
     ],
   },
   {
-    supplier: { name: 'Delhi Menswear Co.', gstin: DEMO_GSTINS[2]!, gstRateBp: 500, creditDays: 45, transporter: 'Gati' },
+    supplier: { name: 'Delhi Menswear Co.', gstin: DEMO_GSTINS[1]!, gstRateBp: 500, creditDays: 45, transporter: 'Gati' },
     billNo: 'DMC/2291',
     discountBp: 0,
     markupBp: 6000,
@@ -75,7 +57,7 @@ const BILLS: DemoBill[] = [
     ],
   },
   {
-    supplier: { name: 'Mumbai Suits & Blazers', gstin: DEMO_GSTINS[3]!, gstRateBp: 1800, creditDays: 30, transporter: 'Safexpress' },
+    supplier: { name: 'Mumbai Suits & Blazers', gstin: DEMO_GSTINS[2]!, gstRateBp: 1800, creditDays: 30, transporter: 'Safexpress' },
     billNo: 'MSB/0457',
     discountBp: 0,
     markupBp: 6000,
@@ -97,28 +79,28 @@ interface DemoSale {
 const SALES: DemoSale[] = [
   {
     customer: { mobile: '9000000101', name: 'Sunita Devi (test)' },
-    lines: [{ item: 'Ring Ka King|', qty: 2, discountBp: 300 }, { item: 'Cotton printed saree|Yellow', qty: 1 }],
+    lines: [{ item: 'Banarasi silk saree|Maroon', qty: 1, discountBp: 500 }, { item: 'Cotton printed saree|Yellow', qty: 1 }],
     pay: (t) => [{ method: 'cash', amountPaise: t }],
   },
   {
     customer: { mobile: '9000000102', name: 'Rakesh Kumar (test)' },
-    lines: [{ item: 'Capcut-3|', qty: 1 }, { item: 'Cotton formal shirt|M Navy', qty: 2 }],
+    lines: [{ item: 'Cotton formal shirt|M Navy', qty: 2 }, { item: "Men's denim jeans|32 Blue", qty: 1 }],
     pay: (t) => [{ method: 'upi', amountPaise: t, reference: 'TEST-UPI-0001' }],
   },
   {
     customer: { mobile: '9000000103', name: 'Pooja Sharma (test)' },
-    lines: [{ item: 'Queen Of Hunny|', qty: 1 }, { item: 'Cambric cotton fabric|White', qty: 250 }, { item: 'Jambudweep|', qty: 1, discountBp: 200 }],
+    lines: [{ item: 'Rayon printed kurti|M Blue', qty: 1 }, { item: 'Cambric cotton fabric|White', qty: 250 }, { item: 'Chiffon dupatta|Peach', qty: 1 }],
     // Part paid in cash, the rest on her khata (udhaar).
     pay: (t) => [{ method: 'cash', amountPaise: Math.min(1000_00, t - 100) }, { method: 'udhaar', amountPaise: t - Math.min(1000_00, t - 100) }],
   },
   {
     customer: null,
-    lines: [{ item: 'Sacchi Kahani|', qty: 1 }, { item: 'Chiffon dupatta|Peach', qty: 1 }],
+    lines: [{ item: 'Kids cotton t-shirt|4-5Y Red', qty: 2 }, { item: 'Cotton double bedsheet|Floral', qty: 1 }],
     pay: (t) => [{ method: 'card', amountPaise: t, reference: 'TEST-CARD' }],
   },
   {
     customer: { mobile: '9000000105', name: 'Anil Traders (test)' },
-    lines: [{ item: 'Positive Action|', qty: 1 }, { item: "Men's denim jeans|32 Blue", qty: 1 }],
+    lines: [{ item: "Men's blazer|40 Charcoal", qty: 1 }, { item: 'Cotton formal shirt|L White', qty: 1 }],
     pay: (t) => [{ method: 'cash', amountPaise: 500_00 }, { method: 'upi', amountPaise: t - 500_00, reference: 'TEST-UPI-0002' }],
   },
 ];

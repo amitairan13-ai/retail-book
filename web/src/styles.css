@@ -574,3 +574,78 @@ td.actions .link + .link { margin-left: 0.5rem; }
 .bar-track { justify-content: center; }
 .bar { max-width: 56px; }
 .inv-ruled .c-sno { width: 3.2rem; white-space: nowrap; }
+
+/* ---- A4 tax invoice, bill-book style (Archraj Creation bill as the template) ---- */
+.bb { border: 1.5px solid #111; background: #fff; color: #000; font-size: 0.86rem; line-height: 1.35; max-width: 900px; font-variant-numeric: tabular-nums; }
+.bb > * { border-bottom: 1px solid #111; }
+.bb > *:last-child { border-bottom: 0; }
+.bb-top { display: grid; grid-template-columns: 1fr auto 1fr; padding: 0.3rem 0.6rem 0; border-bottom: 0 !important; font-size: 0.78rem; }
+.bb-header-line { grid-column: 2; text-align: center; font-weight: 600; letter-spacing: 0.04em; }
+.bb-phones { grid-column: 3; text-align: right; }
+.bb-name { text-align: center; font-family: var(--display); font-weight: 700; font-size: 1.9rem; letter-spacing: 0.08em; text-transform: uppercase; padding: 0.1rem 0.6rem 0.15rem; border-bottom: 0 !important; }
+.bb-ids { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0.5rem; padding: 0 0.6rem; font-size: 0.8rem; font-weight: 600; border-bottom: 0 !important; }
+.bb-ids span:nth-child(2) { text-align: center; }
+.bb-ids span:last-child { text-align: right; }
+.bb-addr { text-align: center; padding: 0.15rem 0.6rem 0.35rem; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.02em; }
+.bb-doc { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; background: #f1efe9; padding: 0.25rem 0.6rem; }
+.bb-doc strong { letter-spacing: 0.25em; font-size: 0.95rem; }
+.bb-copy { text-align: right; font-size: 0.72rem; font-style: italic; }
+.bb-party { display: grid; grid-template-columns: 1fr 300px; }
+.bb-buyer { padding: 0.4rem 0.6rem; display: flex; flex-direction: column; gap: 0.1rem; }
+.bb-buyer strong { text-transform: uppercase; }
+.bb-k { font-weight: 700; font-size: 0.76rem; letter-spacing: 0.03em; }
+.bb-meta { margin: 0; display: grid; grid-template-columns: auto 1fr; column-gap: 0.6rem; row-gap: 0.1rem; padding: 0.4rem 0.6rem; border-left: 1px solid #111; align-content: start; }
+.bb-meta dt { font-weight: 700; font-size: 0.76rem; }
+.bb-meta dt::after { content: ' :'; }
+.bb-meta dd { margin: 0; }
+.bb-time { color: #555; font-size: 0.76rem; }
+.bb-lines { width: 100%; border-collapse: collapse; margin: 0; border: 0; }
+.bb-lines th, .bb-lines td { padding: 0.25rem 0.4rem; border: 0; border-right: 1px solid #bbb; vertical-align: top; }
+.bb-lines th:last-child, .bb-lines td:last-child { border-right: 0; }
+.bb-lines thead th { font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; background: #fff; color: #000; border-bottom: 1px solid #111; border-top: 0; white-space: nowrap; }
+.bb-lines tbody td { border-bottom: 0; }
+.bb-lines tbody tr:nth-child(even):not(.pad) td { background: #faf9f6; }
+.bb-lines .bb-item { font-weight: 600; text-transform: uppercase; }
+.bb-lines tr.pad td { height: 1.45rem; border-right: 0; }
+.bb-lines tfoot th { border-top: 1px solid #111; background: #f1efe9; color: #000; font-size: 0.8rem; }
+.bb-lines .c-sr { width: 2.2rem; text-align: center; }
+.bb-mid { display: grid; grid-template-columns: 1fr 300px; }
+.bb-bank { padding: 0.4rem 0.6rem; display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.82rem; }
+.bb-sum { margin: 0; display: grid; grid-template-columns: 1fr auto; border-left: 1px solid #111; }
+.bb-sum dt, .bb-sum dd { margin: 0; padding: 0.18rem 0.6rem; }
+.bb-sum dd { text-align: right; }
+.bb-tax { padding: 0.3rem 0.6rem; display: flex; flex-direction: column; gap: 0.05rem; }
+.bb-tax-line { display: grid; grid-template-columns: 1fr 130px 1.5rem 110px; font-size: 0.82rem; }
+.bb-tax-line span:nth-child(3) { text-align: center; }
+.bb-note { font-size: 0.74rem; color: #444; font-style: italic; }
+.bb-total { display: grid; grid-template-columns: 1fr auto 160px; align-items: center; gap: 0.75rem; padding: 0.35rem 0.6rem; background: #f1efe9; }
+.bb-total span:first-child { font-size: 0.74rem; color: #444; }
+.bb-total span:nth-child(2) { font-weight: 700; }
+.bb-total strong { text-align: right; font-size: 1.2rem; }
+.bb-words { padding: 0.3rem 0.6rem; font-weight: 700; font-size: 0.8rem; letter-spacing: 0.02em; }
+.bb-foot { display: grid; grid-template-columns: 1fr 260px; border-bottom: 0 !important; }
+.bb-terms { padding: 0.35rem 0.6rem; font-size: 0.76rem; }
+.bb-terms ol { margin: 0.15rem 0 0; padding-left: 1.2rem; }
+.bb-for { text-align: right; padding: 0.35rem 0.6rem; font-weight: 700; font-size: 0.82rem; }
+.bb-sign { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 2.2rem 0.6rem 0.35rem; font-size: 0.76rem; font-weight: 700; }
+.bb-sign span:nth-child(2) { text-align: center; }
+.bb-sign span:last-child { text-align: right; }
+.bb-thanks { text-align: center; padding: 0.3rem; font-size: 0.76rem; color: #333; }
+@media (max-width: 700px) { .bb-party, .bb-mid, .bb-foot { grid-template-columns: 1fr; } .bb-meta, .bb-sum { border-left: 0; border-top: 1px solid #111; } .bb-name { font-size: 1.4rem; } }
+@media print {
+  .print-a4 .bb { max-width: none; font-size: 9.5pt; }
+  .print-a4 .bb-doc, .print-a4 .bb-lines tfoot th, .print-a4 .bb-total, .print-a4 .bb-lines tbody tr td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
+/* ---- QR codes ---- */
+.qr { display: block; background: #fff; }
+.qr-card { margin-top: 0.9rem; }
+.qr-card-new { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.qr-card-head { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.qr-card-head h2 { margin: 0; }
+.qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.6rem; }
+.qr-tile { margin: 0; border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem; display: flex; flex-direction: column; align-items: center; gap: 0.35rem; background: #fff; }
+.qr-tile figcaption { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 0.1rem; }
+.label-codes { display: flex; align-items: center; justify-content: center; gap: 2mm; }
+.label-codes svg:not(.qr) { max-width: 60%; }
+.label-code-text { font-family: ui-monospace, monospace; font-size: 8pt; }

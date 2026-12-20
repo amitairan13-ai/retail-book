@@ -107,7 +107,7 @@ export async function getBill(db: Queryable, user: SessionUser, id: string) {
             b.buyer_gstin AS "buyerGstin", b.buyer_name AS "buyerName", b.place_of_supply AS "placeOfSupply", b.tax_mode AS "taxMode",
             json_build_object('name', s.name, 'code', s.code, 'address', s.address, 'phone', s.phone, 'gstin', s.gstin,
                               'stateCode', COALESCE(left(s.gstin, 2), s.state_code)) AS store,
-            o.name AS "businessName", o.bill_terms AS "terms",
+            o.name AS "businessName", o.bill_terms AS "terms", o.bill_header AS "billHeader", o.pan, o.bank_details AS "bankDetails",
             CASE WHEN c.id IS NULL THEN NULL ELSE json_build_object('id', c.id, 'mobile', c.mobile, 'name', c.name,
                  'khataBalancePaise', c.khata_balance_paise) END AS customer,
             u.name AS "cashierName"

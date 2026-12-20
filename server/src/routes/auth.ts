@@ -93,7 +93,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.get('/auth/me', async (req) => {
     const user = requireUser(req);
     const { rows } = await app.db.query(
-      `SELECT o.name AS org_name, o.allow_negative_stock, o.bill_terms, o.tax_mode,
+      `SELECT o.name AS org_name, o.allow_negative_stock, o.bill_terms, o.tax_mode, o.bill_header, o.pan, o.bank_details,
               s.id AS store_id, s.name AS store_name, s.code AS store_code
          FROM orgs o LEFT JOIN stores s ON s.id = $2
         WHERE o.id = $1`,
@@ -102,7 +102,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const r = rows[0]!;
     return {
       user: { id: user.id, name: user.name, mobile: user.mobile, role: user.role, storeId: user.storeId, mustChangePassword: user.mustChangePassword },
-      org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock, billTerms: r.bill_terms, taxMode: r.tax_mode },
+      org: { id: user.orgId, name: r.org_name, allowNegativeStock: r.allow_negative_stock, billTerms: r.bill_terms, taxMode: r.tax_mode, billHeader: r.bill_header, pan: r.pan, bankDetails: r.bank_details },
       store: user.storeId ? { id: r.store_id, name: r.store_name, code: r.store_code } : null,
     };
   });

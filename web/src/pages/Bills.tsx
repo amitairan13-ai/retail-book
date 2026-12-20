@@ -331,7 +331,8 @@ export function Receipt({ bill: b }: { bill: any }) {
   );
 }
 
-/** Full-page A4 tax invoice (spec 6.3): bordered, Tally/Busy style. */
+/** Full-page A4 tax invoice, laid out like a textile market bill book (Amit's Archraj Creation
+ *  bill as the template) with everything spec 6.3 asks for. */
 export function InvoiceA4({ bill: b }: { bill: any }) {
   const inter = isInter(b);
   const rows = gstByRate(b);
@@ -339,7 +340,6 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
   const pcs = b.lines.filter((l: any) => l.unit !== 'm').reduce((a: number, l: any) => a + l.qty, 0);
   const cm = b.lines.filter((l: any) => l.unit === 'm').reduce((a: number, l: any) => a + l.qty, 0);
   const net = b.lines.reduce((a: number, l: any) => a + l.netPaise, 0);
-  const gstTotal = (b.cgstPaise ?? 0) + (b.sgstPaise ?? 0) + (b.igstPaise ?? 0);
   // One mode: just its name. Split or udhaar: each mode with its amount.
   const payText = !b.payments.length
     ? '–'
@@ -349,142 +349,132 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
   // Empty rows keep the item table a fixed height, like a printed bill book.
   const padRows = Math.max(0, 12 - b.lines.length);
   const customerName = b.buyerName || b.customer?.name || '';
+  const date = new Date(b.createdAt);
+  const shortDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Asia/Kolkata' }).format(date);
+  const time = new Intl.DateTimeFormat('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }).format(date);
+  const terms = String(b.terms || 'Goods once sold will be exchanged only with this bill, within 7 days.\nNo exchange on cut fabric.\nSubject to local jurisdiction.')
+    .split(/\n+/)
+    .map((t: string) => t.replace(/^\s*\d+[).]\s*/, '').trim())
+    .filter(Boolean);
+  const pctOf = (bp: number) => `${(bp / 100).toFixed(2)}%`;
+  const udhaar = b.payments.find((p: any) => p.method === 'udhaar');
   return (
-    <div className="invoice inv-ruled">
-      <div className="inv-strip">
-        <span>{b.store.gstin ? `GSTIN: ${b.store.gstin}` : ''}</span>
+    <div className="bb">
+      <div className="bb-top">
+        <span className="bb-header-line">{b.billHeader || ''}</span>
+        <span className="bb-phones">{b.store.phone ? `PHONE: ${b.store.phone}` : ''}</span>
+      </div>
+      <div className="bb-name">{b.businessName}</div>
+      <div className="bb-ids">
+        <span>{b.store.gstin ? `GSTIN: ${b.store.gstin}` : 'Unregistered (no GSTIN)'}</span>
+        <span>{stateCode ? `State: ${stateName(stateCode) || stateCode} (${stateCode})` : ''}</span>
+        <span>{b.pan ? `PAN NO.: ${b.pan}` : ''}</span>
+      </div>
+      <div className="bb-addr">{[b.store.name !== b.businessName ? b.store.name : '', b.store.address].filter(Boolean).join(', ')}</div>
+      <div className="bb-doc">
+        <span />
         <strong>{b.isTaxInvoice ? 'TAX INVOICE' : 'BILL OF SUPPLY'}</strong>
-        <span>Original for buyer</span>
+        <span className="bb-copy">Original for buyer</span>
       </div>
-      <div className="inv-shop">
-        <div className="inv-shop-name">{b.businessName}</div>
-        {b.store.name && b.store.name !== b.businessName ? <div>{b.store.name}</div> : null}
-        {b.store.address ? <div>{b.store.address}</div> : null}
-        {b.store.phone ? <div>Mobile: {b.store.phone}</div> : null}
-        {stateCode ? (
+
+      <div className="bb-party">
+        <div className="bb-buyer">
           <div>
-            State: {stateName(stateCode) || '–'} · State code: {stateCode}
+            <span className="bb-k">Buyer:</span> <strong>{customerName || (b.customer || b.buyerGstin ? '' : 'CASH CUSTOMER')}</strong>
           </div>
-        ) : null}
-      </div>
-      <div className="inv-boxes">
-        <div>
-          <div className="inv-label">Billed to</div>
+          {b.customer?.mobile ? (
+            <div>
+              <span className="bb-k">Mobile:</span> {b.customer.mobile}
+            </div>
+          ) : null}
+          {b.buyerGstin ? (
+            <div>
+              <span className="bb-k">GSTIN:</span> {b.buyerGstin}
+            </div>
+          ) : null}
           <div>
-            <strong>{customerName || (b.customer || b.buyerGstin ? '' : 'Cash customer')}</strong>
+            <span className="bb-k">Place of supply:</span> {b.placeOfSupply ? `${b.placeOfSupply}-${stateName(b.placeOfSupply) || ''}` : '–'}
           </div>
-          {b.customer?.mobile ? <div>Mobile: {b.customer.mobile}</div> : null}
-          {b.buyerGstin ? <div>GSTIN: {b.buyerGstin}</div> : null}
-          {b.buyerGstin && b.customer?.name && b.customer.name !== b.buyerName ? <div className="small">{b.customer.name}</div> : null}
         </div>
-        <div className="inv-meta">
-          <span>Invoice no.</span>
-          <strong>{b.invoiceNo}</strong>
-          <span>Invoice date</span>
-          <strong>{dateOnly(b.createdAt)}</strong>
-          <span>Place of supply</span>
-          <strong>{b.placeOfSupply ? `${stateName(b.placeOfSupply) || ''} (${b.placeOfSupply})` : '–'}</strong>
-          <span>Payment mode</span>
-          <strong>{payText}</strong>
-        </div>
+        <dl className="bb-meta">
+          <dt>BILL NO.</dt>
+          <dd>
+            <strong>{b.invoiceNo}</strong>
+          </dd>
+          <dt>DATE</dt>
+          <dd>
+            {shortDate} <span className="bb-time">{time}</span>
+          </dd>
+          <dt>PAYMENT</dt>
+          <dd>{payText}</dd>
+        </dl>
       </div>
       <OfflineNote b={b} />
+
       <div className="inv-table-wrap">
-      <table className="inv-lines">
-        <thead>
-          <tr>
-            <th className="c-sno">S.No</th>
-            <th>Item description</th>
-            <th>HSN</th>
-            <th className="num">Qty</th>
-            <th className="num">Rate</th>
-            <th className="num">Amount</th>
-            <th className="num">Disc %</th>
-            <th className="num">Net amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          {b.lines.map((l: any) => (
-            <tr key={l.id}>
-              <td className="c-sno">{l.lineNo}</td>
-              <td>
-                {l.productName}
-                {l.variantLabel ? <span className="small"> · {l.variantLabel}</span> : null}
-              </td>
-              <td>{l.hsn}</td>
-              <td className="num">{qtyText(l.qty, l.unit)}</td>
-              <td className="num">
-                {money(l.unitPricePaise)}
-                {l.unit === 'm' ? '/m' : ''}
-              </td>
-              <td className="num">{money(l.grossPaise)}</td>
-              <td className="num">{l.discountBp ? `${bpToPct(l.discountBp)}%` : l.discountPaise ? money(l.discountPaise) : ''}</td>
-              <td className="num">{money(l.netPaise)}</td>
+        <table className="bb-lines">
+          <thead>
+            <tr>
+              <th className="c-sr">SR</th>
+              <th>ITEM NAME</th>
+              <th>SIZE / COLOUR</th>
+              <th>HSN</th>
+              <th className="num">PCS</th>
+              <th className="num">MTRS</th>
+              <th className="num">RATE</th>
+              <th className="num">AMOUNT</th>
+              <th className="num">DISC %</th>
+              <th className="num">NET AMOUNT</th>
             </tr>
-          ))}
-          {Array.from({ length: padRows }, (_, i) => (
-            <tr key={`pad-${i}`} className="pad" aria-hidden="true">
-              <td colSpan={8}>&nbsp;</td>
+          </thead>
+          <tbody>
+            {b.lines.map((l: any) => (
+              <tr key={l.id}>
+                <td className="c-sr">{l.lineNo}</td>
+                <td className="bb-item">{l.productName}</td>
+                <td>{l.variantLabel}</td>
+                <td>{l.hsn}</td>
+                <td className="num">{l.unit === 'm' ? '' : l.qty.toFixed(2)}</td>
+                <td className="num">{l.unit === 'm' ? (l.qty / 100).toFixed(2) : ''}</td>
+                <td className="num">{(l.unitPricePaise / 100).toFixed(2)}</td>
+                <td className="num">{(l.grossPaise / 100).toFixed(2)}</td>
+                <td className="num">{l.discountBp ? bpToPct(l.discountBp) : ''}</td>
+                <td className="num">{(l.netPaise / 100).toFixed(2)}</td>
+              </tr>
+            ))}
+            {Array.from({ length: padRows }, (_, i) => (
+              <tr key={`pad-${i}`} className="pad" aria-hidden="true">
+                <td colSpan={10}>&nbsp;</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th colSpan={4}>SUB TOTAL</th>
+              <th className="num">{pcs ? pcs.toFixed(2) : '0.00'}</th>
+              <th className="num">{(cm / 100).toFixed(2)}</th>
+              <th />
+              <th className="num">{(b.grossPaise / 100).toFixed(2)}</th>
+              <th className="num">{b.discountPaise ? `-${(b.discountPaise / 100).toFixed(2)}` : ''}</th>
+              <th className="num">{(net / 100).toFixed(2)}</th>
             </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr>
-            <th colSpan={3}>Total</th>
-            <th className="num">{[pcs ? `${pcs} pc` : '', cm ? qtyText(cm, 'm') : ''].filter(Boolean).join(' + ')}</th>
-            <th />
-            <th className="num">{money(b.grossPaise)}</th>
-            <th className="num">{b.discountPaise ? `−${money(b.discountPaise)}` : ''}</th>
-            <th className="num">{money(net)}</th>
-          </tr>
-        </tfoot>
-      </table>
+          </tfoot>
+        </table>
       </div>
-      <div className="inv-bottom">
-        <div className="inv-bottom-left">
-          <div>
-            <span className="inv-label">Amount in words</span>
-            <div className="r-words">{amountInWords(b.totalPaise)}</div>
-          </div>
-          {b.isTaxInvoice && rows.length ? (
-            <table className="inv-gst">
-              <thead>
-                <tr>
-                  <th>GST rate</th>
-                  <th className="num">Taxable value</th>
-                  {inter ? (
-                    <th className="num">IGST</th>
-                  ) : (
-                    <>
-                      <th className="num">CGST</th>
-                      <th className="num">SGST</th>
-                    </>
-                  )}
-                  <th className="num">Total tax</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.rateBp}>
-                    <td>{rate(r.rateBp)}</td>
-                    <td className="num">{money(r.taxable)}</td>
-                    {inter ? (
-                      <td className="num">{money(r.igst)}</td>
-                    ) : (
-                      <>
-                        <td className="num">{money(r.cgst)}</td>
-                        <td className="num">{money(r.sgst)}</td>
-                      </>
-                    )}
-                    <td className="num">{money(r.cgst + r.sgst + r.igst)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+      <div className="bb-mid">
+        <div className="bb-bank">
+          {b.bankDetails ? (
+            <div>
+              <span className="bb-k">BANK:</span> {b.bankDetails}
+            </div>
           ) : null}
-          {b.isTaxInvoice && b.taxMode !== 'excl' ? <div className="small">Prices are inclusive of GST.</div> : null}
+          <div>
+            <span className="bb-k">REMARKS:</span>{' '}
+            {udhaar && b.customer ? `${money(udhaar.amountPaise)} on khata${typeof b.customer.khataBalancePaise === 'number' ? ` · balance ${money(b.customer.khataBalancePaise)}` : ''}` : ''}
+          </div>
         </div>
-        <dl className="inv-sum">
+        <dl className="bb-sum">
           <dt>Total amount</dt>
           <dd>{money(b.grossPaise)}</dd>
           <dt>Less discount</dt>
@@ -492,29 +482,68 @@ export function InvoiceA4({ bill: b }: { bill: any }) {
           <dt>Net amount</dt>
           <dd>{money(net)}</dd>
           {b.taxMode === 'excl' && b.isTaxInvoice
-            ? rows.map((r) => (
-                <FragmentRow key={r.rateBp} label={`GST ${rate(r.rateBp)}`} value={money(r.cgst + r.sgst + r.igst)} />
-              ))
+            ? rows.map((r) => <FragmentRow key={r.rateBp} label={`GST ${rate(r.rateBp)}`} value={money(r.cgst + r.sgst + r.igst)} />)
             : null}
-          {b.taxMode === 'excl' && !b.isTaxInvoice && gstTotal ? <FragmentRow label="GST" value={money(gstTotal)} /> : null}
           <dt>Round off</dt>
           <dd>{money(b.roundOffPaise)}</dd>
-          <dt className="grand">Bill amount</dt>
-          <dd className="grand">{money(b.totalPaise)}</dd>
         </dl>
       </div>
-      <div className="inv-footer">
-        <div>
-          <span className="inv-label">Terms &amp; conditions</span>
-          <div className="r-terms">{b.terms || 'Goods once sold will be exchanged only with the bill, within 7 days.'}</div>
-          <KhataNote b={b} />
+
+      {b.isTaxInvoice && rows.length ? (
+        <div className="bb-tax">
+          {rows.map((r) =>
+            inter ? (
+              <div key={r.rateBp} className="bb-tax-line">
+                <span>IGST @ {pctOf(r.rateBp)} on Taxable Value</span>
+                <span className="num">{money(r.taxable)}</span>
+                <span>=</span>
+                <span className="num">{money(r.igst)}</span>
+              </div>
+            ) : (
+              [
+                <div key={`c${r.rateBp}`} className="bb-tax-line">
+                  <span>CGST @ {pctOf(r.rateBp / 2)} on Taxable Value</span>
+                  <span className="num">{money(r.taxable)}</span>
+                  <span>=</span>
+                  <span className="num">{money(r.cgst)}</span>
+                </div>,
+                <div key={`s${r.rateBp}`} className="bb-tax-line">
+                  <span>SGST @ {pctOf(r.rateBp / 2)} on Taxable Value</span>
+                  <span className="num">{money(r.taxable)}</span>
+                  <span>=</span>
+                  <span className="num">{money(r.sgst)}</span>
+                </div>,
+              ]
+            ),
+          )}
+          {b.taxMode !== 'excl' ? <div className="bb-note">Prices are inclusive of GST.</div> : null}
         </div>
-        <div className="inv-sign">
-          <div>For {b.businessName}</div>
-          <div className="inv-sign-line">Authorised signatory</div>
-        </div>
+      ) : null}
+
+      <div className="bb-total">
+        <span>{b.taxMode === 'excl' ? 'GST added on the net amount' : ''}</span>
+        <span>Invoice Value</span>
+        <strong>{money(b.totalPaise)}</strong>
       </div>
-      <div className="inv-thanks">Thank you for shopping with us. Please visit again!</div>
+      <div className="bb-words">{amountInWords(b.totalPaise).toUpperCase()}</div>
+
+      <div className="bb-foot">
+        <div className="bb-terms">
+          <div className="bb-k">TERMS &amp; CONDITIONS:-</div>
+          <ol>
+            {terms.map((t: string, i: number) => (
+              <li key={i}>{t}</li>
+            ))}
+          </ol>
+        </div>
+        <div className="bb-for">FOR {String(b.businessName).toUpperCase()}</div>
+      </div>
+      <div className="bb-sign">
+        <span>CHECKED BY</span>
+        <span>DELIVERED BY</span>
+        <span>AUTH. SIGN</span>
+      </div>
+      <div className="bb-thanks">Thank you for shopping with us · Please visit again</div>
     </div>
   );
 }
