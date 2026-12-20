@@ -11,7 +11,7 @@ async function call<T>(path: string, opts: { method?: string; body?: unknown } =
   try {
     return await api<T>(`/admin${path}`, opts);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401 && !['/login', '/setup/finish'].includes(path)) onAdminUnauthorized?.();
+    if (e instanceof ApiError && e.status === 401 && !['/login', '/setup'].includes(path)) onAdminUnauthorized?.();
     throw e;
   }
 }
@@ -27,11 +27,13 @@ export const ACTION_NAMES: Record<string, string> = {
   login_failed: 'Wrong login attempt',
   login_locked: 'Locked after wrong attempts',
   admin_password_changed: 'Admin password changed',
+  admin_2fa_on: 'Authenticator app turned on',
+  admin_2fa_off: 'Authenticator app turned off',
   shop_suspended: 'Shop suspended',
   shop_reactivated: 'Shop reactivated',
   plan_changed: 'Plan changed',
   password_reset: 'Password reset',
   cli_unlock: 'Unlocked from server',
-  cli_reset_2fa: 'Authenticator reset from server',
+  cli_reset_2fa: 'Authenticator turned off from server',
   cli_reset_password: 'Password reset from server',
 };

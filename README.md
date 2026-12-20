@@ -29,12 +29,12 @@ billing with GST, stock across stores, customers and reports.
 
 Open `/admin` on the live site. It is completely separate from shop logins.
 
-- **Sign-in**: email, a password of at least 12 characters, and a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, Authy). Each code works once. Five wrong tries lock the console for 15 minutes. Sessions end after 30 minutes idle or 8 hours in total.
+- **Sign-in**: mobile number and a password of at least 12 characters. Optional extra security (Account page): a 6-digit code from an authenticator app (Google Authenticator, Authy); each code works once. Five wrong tries lock the console for 15 minutes. Sessions end after 30 minutes idle or 8 hours in total.
 - **What it shows**: all shops with search (shop, owner, mobile, store, GSTIN), plan (Starter, Growth, Chain), stores, staff, bills and sales, last activity; a shop's stores, staff logins and daily bills; platform totals; system health (database, uptime, memory, recent server errors); an audit log of every admin action.
 - **What it can do**: suspend or reactivate a shop (everyone in it is logged out at once), change its plan, and reset a staff password (a temporary one, shown once; they must choose a new one when they log in).
-- **First-time setup**: set `ADMIN_SETUP_KEY` on the server to a long random value (24+ characters), open `/admin/setup`, enter the key, scan the QR code, and choose a password. Setup closes for good once an admin exists; you may then remove the variable.
+- **First-time setup**: set `ADMIN_SETUP_KEY` on the server to a long random value (24+ characters), open `/admin/setup`, enter the key, your name, mobile number and a password. Setup closes for good once an admin exists; you may then remove the variable.
 - **Optional extra wall**: `ADMIN_ALLOWED_IPS=1.2.3.4,5.6.7.8` hides the console from every other IP address.
-- **Emergency tools** (run on the server, e.g. `railway ssh`): `node server/dist/src/admin-cli.js unlock|reset-2fa|reset-password <email>` and `... list`.
+- **Emergency tools** (run on the server, e.g. `railway ssh`): `node server/dist/src/admin-cli.js unlock|reset-2fa|reset-password <mobile>` and `... list`.
 
 ## Run it locally
 

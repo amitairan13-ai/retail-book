@@ -13,8 +13,9 @@ const Account = lazy(() => import('./AdminPages').then((m) => ({ default: m.Acco
 
 interface Admin {
   id: string;
-  email: string;
+  mobile: string | null;
   name: string;
+  twoFactor: boolean;
 }
 
 const NAV = [
@@ -88,7 +89,7 @@ export function AdminApp() {
           ))}
         </nav>
         <div className="admin-user">
-          <span className="muted small">{admin.email}</span>
+          <span className="muted small">{admin.name}</span>
           <button className="btn btn-ghost" onClick={() => void logout()}>
             Log out
           </button>

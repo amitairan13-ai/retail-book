@@ -317,7 +317,7 @@ export function ShopDetailPage() {
                   <td className="small">{dateTime(a.createdAt)}</td>
                   <td>{ACTION_NAMES[a.action] ?? a.action}</td>
                   <td className="small muted">{describe(a.details)}</td>
-                  <td className="small muted">{a.adminEmail}</td>
+                  <td className="small muted">{a.adminName}</td>
                 </tr>
               ))}
             </tbody>
@@ -341,6 +341,7 @@ function describe(details: Record<string, unknown> | null): string {
   if (details.from && details.to) parts.push(`${PLAN_NAMES[String(details.from)] ?? details.from} → ${PLAN_NAMES[String(details.to)] ?? details.to}`);
   if (details.name) parts.push(`${details.name} (${details.mobile})`);
   if (details.email) parts.push(String(details.email));
+  if (details.mobile && !details.name) parts.push(String(details.mobile));
   return parts.join(' · ');
 }
 
@@ -590,7 +591,7 @@ export function AuditPage() {
                     <td>{ACTION_NAMES[a.action] ?? a.action}</td>
                     <td>{a.orgId ? <Link to={`/admin/shops/${a.orgId}`}>{a.orgName}</Link> : '–'}</td>
                     <td className="small muted">{describe(a.details)}</td>
-                    <td className="small">{a.adminEmail ?? '–'}</td>
+                    <td className="small">{a.adminName ?? '–'}</td>
                     <td className="mono small">{a.ip}</td>
                   </tr>
                 ))}
@@ -607,42 +608,133 @@ export function AuditPage() {
 // ---------------- Account ----------------
 
 export function AccountPage() {
+  const me = useLoad(() => aget<{ admin: { name: string; mobile: string | null; twoFactor: boolean } }>('/me'), []);
+  const twoFactor = !!me.data?.admin.twoFactor;
+  return (
+    <div className="narrow">
+      <PageHead title="Account" />
+      <Alert onRetry={me.reload}>{me.error}</Alert>
+      {me.data ? (
+        <p className="muted">
+          {me.data.admin.name} · logs in with <span className="mono">{me.data.admin.mobile}</span>
+        </p>
+      ) : null}
+      <ChangePasswordCard twoFactor={twoFactor} />
+      {me.data ? <TwoFactorCard enabled={twoFactor} onChanged={me.reload} /> : null}
+    </div>
+  );
+}
+
+function ChangePasswordCard({ twoFactor }: { twoFactor: boolean }) {
   const [f, setF] = useState({ currentPassword: '', newPassword: '', newPassword2: '', code: '' });
   const [done, setDone] = useState(false);
   const { busy, error, run } = useAction();
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   return (
-    <div className="narrow">
-      <PageHead title="Account" />
-      <div className="card">
-        <h2>Change admin password</h2>
-        <Field label="Current password" type="password" value={f.currentPassword} onChange={set('currentPassword')} autoComplete="current-password" />
-        <Field label="New password" type="password" value={f.newPassword} onChange={set('newPassword')} autoComplete="new-password" hint="At least 12 characters." />
-        <Field label="New password again" type="password" value={f.newPassword2} onChange={set('newPassword2')} autoComplete="new-password" />
-        <Field label="6-digit code" value={f.code} onChange={set('code')} inputMode="numeric" autoComplete="one-time-code" maxLength={7} />
-        <Alert>{error}</Alert>
-        {done ? <Alert kind="success">Password changed. Other devices were logged out.</Alert> : null}
-        <Button
-          busy={busy}
-          onClick={() =>
-            void run(async () => {
-              if (f.newPassword !== f.newPassword2) throw new Error('The two new passwords do not match.');
-              await apost('/change-password', { currentPassword: f.currentPassword, newPassword: f.newPassword, code: f.code.replace(/\s/g, '') });
-              setF({ currentPassword: '', newPassword: '', newPassword2: '', code: '' });
-              setDone(true);
-            })
-          }
-        >
-          Change password
-        </Button>
-      </div>
-      <div className="card">
-        <h2>Lost your phone?</h2>
-        <p className="small">
-          Ask your developer to run <span className="mono">node server/dist/src/admin-cli.js reset-2fa your@email</span> on the server. It prints a new key for
-          your authenticator app.
-        </p>
-      </div>
+    <div className="card">
+      <h2>Change admin password</h2>
+      <Field label="Current password" type="password" value={f.currentPassword} onChange={set('currentPassword')} autoComplete="current-password" />
+      <Field label="New password" type="password" value={f.newPassword} onChange={set('newPassword')} autoComplete="new-password" hint="At least 12 characters." />
+      <Field label="New password again" type="password" value={f.newPassword2} onChange={set('newPassword2')} autoComplete="new-password" />
+      {twoFactor ? <Field label="6-digit code" value={f.code} onChange={set('code')} inputMode="numeric" autoComplete="one-time-code" maxLength={7} /> : null}
+      <Alert>{error}</Alert>
+      {done ? <Alert kind="success">Password changed. Other devices were logged out.</Alert> : null}
+      <Button
+        busy={busy}
+        onClick={() =>
+          void run(async () => {
+            if (f.newPassword !== f.newPassword2) throw new Error('The two new passwords do not match.');
+            await apost('/change-password', { currentPassword: f.currentPassword, newPassword: f.newPassword, code: f.code.replace(/\s/g, '') });
+            setF({ currentPassword: '', newPassword: '', newPassword2: '', code: '' });
+            setDone(true);
+          })
+        }
+      >
+        Change password
+      </Button>
+    </div>
+  );
+}
+
+function TwoFactorCard({ enabled, onChanged }: { enabled: boolean; onChanged: () => Promise<void> }) {
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [setup, setSetup] = useState<{ secret: string; qr: string } | null>(null);
+  const { busy, error, run } = useAction();
+  const reset = () => {
+    setPassword('');
+    setCode('');
+    setSetup(null);
+  };
+  return (
+    <div className="card">
+      <h2>Extra security: authenticator app {enabled ? <span className="badge badge-received">On</span> : <span className="badge badge-cancelled">Off</span>}</h2>
+      <p className="small">
+        Recommended. With it on, logging in also needs a 6-digit code from Google Authenticator on your phone, so a stolen password alone can't open the console.
+      </p>
+      {enabled ? (
+        <>
+          <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+          <Field label="6-digit code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} />
+          <Alert>{error}</Alert>
+          <Button
+            variant="danger"
+            busy={busy}
+            onClick={() =>
+              void run(async () => {
+                await apost('/2fa/disable', { password, code: code.replace(/\s/g, '') });
+                reset();
+                await onChanged();
+              })
+            }
+          >
+            Turn off
+          </Button>
+        </>
+      ) : setup ? (
+        <>
+          <ol className="small setup-steps">
+            <li>Open Google Authenticator (or Microsoft Authenticator, Authy) on your phone.</li>
+            <li>Tap + and scan this code.</li>
+          </ol>
+          <div className="center">
+            <img src={setup.qr} alt="QR code for your authenticator app" width={200} height={200} />
+          </div>
+          <p className="small muted center">
+            Can't scan? Enter this key: <span className="mono break">{setup.secret}</span>
+          </p>
+          <Field label="6-digit code from the app" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={7} />
+          <Alert>{error}</Alert>
+          <Button
+            busy={busy}
+            onClick={() =>
+              void run(async () => {
+                await apost('/2fa/enable', { secret: setup.secret, code: code.replace(/\s/g, '') });
+                reset();
+                await onChanged();
+              })
+            }
+          >
+            Turn on
+          </Button>
+        </>
+      ) : (
+        <>
+          <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+          <Alert>{error}</Alert>
+          <Button
+            busy={busy}
+            onClick={() =>
+              void run(async () => {
+                setSetup(await apost<{ secret: string; qr: string }>('/2fa/start', { password }));
+                setPassword('');
+              })
+            }
+          >
+            Set up authenticator app
+          </Button>
+        </>
+      )}
     </div>
   );
 }

@@ -5,14 +5,10 @@ import { currentStep, totpCode } from '../src/admin/totp.js';
 import { runAdminCli } from '../src/admin-cli.js';
 
 const SETUP_KEY = 'test-setup-key-0123456789abcdef';
-const EMAIL = 'founder@example.com';
+const ADMIN_MOBILE = '9876500001';
 const PASSWORD = 'very-long-admin-password';
 
 let ctx: TestCtx;
-let secret = '';
-// Each code can be used once, so hand out a fresh time step every time.
-let stepOffset = 0;
-const nextCode = () => totpCode(secret, currentStep() + Math.min(++stepOffset, 1));
 
 class AdminClient {
   cookie = '';
@@ -35,12 +31,10 @@ class AdminClient {
   patch = (url: string, body?: unknown) => this.req('PATCH', url, body ?? {});
 }
 
-/** Logs in with a code from a time step that hasn't been used yet. */
 async function login(app: FastifyInstance): Promise<AdminClient> {
   const a = new AdminClient(app);
-  // Codes are single-use per 30s step; clear the replay guard so tests can log in many times.
-  await ctx.pool.query('UPDATE platform_admins SET totp_last_step = 0, failed_logins = 0, locked_until = NULL');
-  const res = await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: totpCode(secret, currentStep()) });
+  await ctx.pool.query('UPDATE platform_admins SET failed_logins = 0, locked_until = NULL');
+  const res = await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD });
   if (res.statusCode !== 200) throw new Error('admin login failed: ' + res.body);
   return a;
 }
@@ -53,67 +47,93 @@ afterAll(async () => {
 });
 
 describe('admin first-time setup', () => {
-  it('is closed without the key, opens with it, and closes for good once an admin exists', async () => {
+  it('needs the key, and closes for good once an admin exists', async () => {
     const a = new AdminClient(ctx.app);
     expect((await a.get('/api/admin/setup')).json().setupOpen).toBe(true);
-    expect((await a.post('/api/admin/setup/start', { setupKey: 'wrong-key', email: EMAIL })).statusCode).toBe(403);
+    const body = { setupKey: SETUP_KEY, name: 'Founder', mobile: ADMIN_MOBILE, password: PASSWORD };
+    expect((await a.post('/api/admin/setup', { ...body, setupKey: 'wrong-key' })).statusCode).toBe(403);
+    expect((await a.post('/api/admin/setup', { ...body, password: 'short' })).statusCode).toBe(400);
+    expect((await a.post('/api/admin/setup', { ...body, mobile: '12345' })).statusCode).toBe(400);
 
-    const start = await a.post('/api/admin/setup/start', { setupKey: SETUP_KEY, email: EMAIL });
-    expect(start.statusCode).toBe(200);
-    secret = start.json().secret;
-    expect(start.json().qr).toMatch(/^data:image\/png;base64,/);
-
-    // A short password and a wrong code are both refused.
-    const base = { setupKey: SETUP_KEY, email: EMAIL, name: 'Founder', secret };
-    expect((await a.post('/api/admin/setup/finish', { ...base, password: 'short', code: totpCode(secret, currentStep()) })).statusCode).toBe(400);
-    expect((await a.post('/api/admin/setup/finish', { ...base, password: PASSWORD, code: '000000' === totpCode(secret, currentStep()) ? '111111' : '000000' })).statusCode).toBe(400);
-
-    const fin = await a.post('/api/admin/setup/finish', { ...base, password: PASSWORD, code: totpCode(secret, currentStep()) });
+    const fin = await a.post('/api/admin/setup', body);
     expect(fin.statusCode).toBe(201);
-    expect((await a.get('/api/admin/me')).json().admin.email).toBe(EMAIL);
+    const me = (await a.get('/api/admin/me')).json().admin;
+    expect(me.mobile).toBe(ADMIN_MOBILE);
+    expect(me.twoFactor).toBe(false);
 
-    // Setup can never run again, even with the right key.
     expect((await a.get('/api/admin/setup')).json().setupOpen).toBe(false);
-    expect((await a.post('/api/admin/setup/start', { setupKey: SETUP_KEY, email: 'x@example.com' })).statusCode).toBe(404);
-    const again = await a.post('/api/admin/setup/finish', { ...base, email: 'x@example.com', password: PASSWORD, code: totpCode(secret, currentStep() + 1) });
-    expect(again.statusCode).toBe(404);
+    expect((await a.post('/api/admin/setup', { ...body, mobile: '9876500002' })).statusCode).toBe(404);
   });
 });
 
 describe('admin login security', () => {
-  it('needs password and a fresh code; a used code cannot be replayed', async () => {
-    await ctx.pool.query('UPDATE platform_admins SET totp_last_step = 0');
+  it('logs in with mobile and password; refuses wrong ones with the same message', async () => {
     const a = new AdminClient(ctx.app);
-    const code = totpCode(secret, currentStep());
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: 'wrong-password!!', code })).statusCode).toBe(401);
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: '' })).statusCode).toBe(401);
-    expect((await a.post('/api/admin/login', { email: 'nobody@example.com', password: PASSWORD, code })).statusCode).toBe(401);
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code })).statusCode).toBe(200);
-    // Same code again (someone watching over the shoulder): refused.
-    const b = new AdminClient(ctx.app);
-    expect((await b.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code })).statusCode).toBe(401);
+    const wrong = await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: 'wrong-password!!' });
+    const unknown = await a.post('/api/admin/login', { mobile: '9123456789', password: PASSWORD });
+    expect(wrong.statusCode).toBe(401);
+    expect(unknown.statusCode).toBe(401);
+    expect(wrong.json().error.message).toBe(unknown.json().error.message);
+    expect((await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD })).statusCode).toBe(200);
+    expect((await a.get('/api/admin/me')).statusCode).toBe(200);
+  });
+
+  it('a shop login with the same mobile and password is not an admin login', async () => {
+    const shop = new Client(ctx.app);
+    const res = await shop.post('/api/auth/signup', {
+      businessName: 'Same Number Shop', ownerName: 'X', mobile: ADMIN_MOBILE, password: PASSWORD, storeName: 'S', storeCode: 'SN',
+    });
+    expect(res.statusCode).toBe(201);
+    expect((await shop.get('/api/admin/me')).statusCode).toBe(401);
+    expect((await shop.get('/api/admin/shops')).statusCode).toBe(401);
   });
 
   it('locks the account after 5 wrong tries, even with the right password afterwards', async () => {
-    await ctx.pool.query('UPDATE platform_admins SET totp_last_step = 0, failed_logins = 0, locked_until = NULL');
+    await ctx.pool.query('UPDATE platform_admins SET failed_logins = 0, locked_until = NULL');
     const a = new AdminClient(ctx.app);
     for (let i = 0; i < 5; i++) {
-      expect((await a.post('/api/admin/login', { email: EMAIL, password: 'wrong-password!!', code: '123456' })).statusCode).toBe(401);
+      expect((await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: 'wrong-password!!' })).statusCode).toBe(401);
     }
-    const locked = await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: totpCode(secret, currentStep()) });
+    const locked = await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD });
     expect(locked.statusCode).toBe(423);
     expect(locked.json().error.message).toMatch(/locked/i);
-    // The CLI can unlock it.
     const out: string[] = [];
-    expect(await runAdminCli(ctx.pool, ['unlock', EMAIL], (s) => out.push(s))).toBe(0);
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: totpCode(secret, currentStep()) })).statusCode).toBe(200);
+    expect(await runAdminCli(ctx.pool, ['unlock', ADMIN_MOBILE], (s) => out.push(s))).toBe(0);
+    expect((await a.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD })).statusCode).toBe(200);
+  });
+
+  it('optional authenticator app: once on, a fresh code is needed and cannot be replayed', async () => {
+    const admin = await login(ctx.app);
+    expect((await admin.post('/api/admin/2fa/start', { password: 'wrong-password!!' })).statusCode).toBe(400);
+    const start = await admin.post('/api/admin/2fa/start', { password: PASSWORD });
+    expect(start.statusCode).toBe(200);
+    const secret = start.json().secret as string;
+    expect(start.json().qr).toMatch(/^data:image\/png;base64,/);
+    expect((await admin.post('/api/admin/2fa/enable', { secret, code: totpCode(secret, currentStep() - 5) })).statusCode).toBe(400);
+    expect((await admin.post('/api/admin/2fa/enable', { secret, code: totpCode(secret, currentStep()) })).statusCode).toBe(200);
+    expect((await admin.get('/api/admin/me')).json().admin.twoFactor).toBe(true);
+
+    const b = new AdminClient(ctx.app);
+    // Right password, no code: asked for the code, not counted as a failed try.
+    const ask = await b.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD });
+    expect(ask.statusCode).toBe(401);
+    expect(ask.json().error.code).toBe('code_required');
+    // The code used to turn it on can't be reused.
+    expect((await b.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD, code: totpCode(secret, currentStep()) })).statusCode).toBe(401);
+    const next = totpCode(secret, currentStep() + 1);
+    expect((await b.post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD, code: next })).statusCode).toBe(200);
+    expect((await new AdminClient(ctx.app).post('/api/admin/login', { mobile: ADMIN_MOBILE, password: PASSWORD, code: next })).statusCode).toBe(401);
+
+    // Lost phone: the server tool turns it off.
+    expect(await runAdminCli(ctx.pool, ['reset-2fa', ADMIN_MOBILE], () => {})).toBe(0);
+    expect((await login(ctx.app)).cookie).toMatch(/^rb_admin=/);
+    expect(await runAdminCli(ctx.pool, ['reset-2fa', '9000000999'], () => {})).toBe(1);
   });
 
   it('a shop owner login can never open the admin console, and an admin cookie is no shop login', async () => {
     const { client: owner } = await signupOwner(ctx.app);
     expect((await owner.get('/api/admin/shops')).statusCode).toBe(401);
     expect((await owner.get('/api/admin/me')).statusCode).toBe(401);
-    // Even if a shop session cookie were sent as the admin cookie.
     const forged = new AdminClient(ctx.app);
     forged.cookie = owner.cookie.replace('rb_session=', 'rb_admin=');
     expect((await forged.get('/api/admin/shops')).statusCode).toBe(401);
@@ -129,15 +149,19 @@ describe('admin login security', () => {
     const admin = await login(ctx.app);
     const me = await admin.get('/api/admin/me');
     expect(me.headers['cache-control']).toBe('no-store');
-    expect(String(admin.cookie)).toMatch(/^rb_admin=/);
     const evil = await admin.req('POST', '/api/admin/logout', {}, { origin: 'https://evil.example' });
     expect(evil.statusCode).toBe(403);
     await ctx.pool.query(`UPDATE admin_sessions SET last_seen_at = now() - interval '31 minutes'`);
     expect((await admin.get('/api/admin/me')).statusCode).toBe(401);
   });
 
-  it('logout ends the session', async () => {
+  it('logout ends the session; password change logs out other devices', async () => {
+    const other = await login(ctx.app);
     const admin = await login(ctx.app);
+    expect((await admin.post('/api/admin/change-password', { currentPassword: 'nope', newPassword: 'another-long-password' })).statusCode).toBe(400);
+    expect((await admin.post('/api/admin/change-password', { currentPassword: PASSWORD, newPassword: 'another-long-password' })).statusCode).toBe(200);
+    expect((await other.get('/api/admin/me')).statusCode).toBe(401);
+    expect((await admin.post('/api/admin/change-password', { currentPassword: 'another-long-password', newPassword: PASSWORD })).statusCode).toBe(200);
     expect((await admin.post('/api/admin/logout')).statusCode).toBe(200);
     expect((await admin.get('/api/admin/me')).statusCode).toBe(401);
   });
@@ -272,7 +296,7 @@ describe('system health and audit', () => {
 
     const log = (await admin.get('/api/admin/audit')).json();
     expect(log.total).toBeGreaterThan(5);
-    expect(log.entries[0].adminEmail).toBe(EMAIL);
+    expect(log.entries[0].adminName).toContain(ADMIN_MOBILE);
   });
 
   it('every admin endpoint refuses a visitor who is not logged in', async () => {
@@ -293,17 +317,6 @@ describe('system health and audit', () => {
       const res = await anon.req(m, u, m === 'GET' ? undefined : { reason: 'xxxx', plan: 'chain' });
       expect([u, res.statusCode]).toEqual([u, 401]);
     }
-  });
-
-  it('the CLI can reset the authenticator after a lost phone', async () => {
-    const out: string[] = [];
-    expect(await runAdminCli(ctx.pool, ['reset-2fa', EMAIL], (s) => out.push(s))).toBe(0);
-    const newSecret = out.join('\n').match(/secret: ([A-Z2-7]{32})/)![1]!;
-    const a = new AdminClient(ctx.app);
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: totpCode(secret, currentStep()) })).statusCode).toBe(401);
-    expect((await a.post('/api/admin/login', { email: EMAIL, password: PASSWORD, code: totpCode(newSecret, currentStep()) })).statusCode).toBe(200);
-    secret = newSecret;
-    expect(await runAdminCli(ctx.pool, ['reset-2fa', 'nobody@example.com'], () => {})).toBe(1);
   });
 });
 

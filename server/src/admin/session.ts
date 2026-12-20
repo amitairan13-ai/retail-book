@@ -17,7 +17,7 @@ export const ADMIN_LOCK_MINUTES = 15;
 
 export interface AdminUser {
   id: string;
-  email: string;
+  mobile: string | null;
   name: string;
   sessionId: string;
 }
@@ -49,12 +49,12 @@ export async function loadAdmin(db: Queryable, token: string | undefined): Promi
        FROM platform_admins a
       WHERE s.token_hash = $1 AND a.id = s.admin_id AND a.active
         AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(mins => $2)
-     RETURNING s.id AS session_id, a.id, a.email, a.name`,
+     RETURNING s.id AS session_id, a.id, a.mobile, a.name`,
     [hashToken(token), ADMIN_IDLE_MINUTES],
   );
   const r = rows[0];
   if (!r) return undefined;
-  return { id: r.id, email: r.email, name: r.name, sessionId: r.session_id };
+  return { id: r.id, mobile: r.mobile, name: r.name, sessionId: r.session_id };
 }
 
 export function requireAdmin(req: FastifyRequest): AdminUser {
