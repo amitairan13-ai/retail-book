@@ -286,18 +286,18 @@ function BackupCard() {
 function DemoCard() {
   const { storeId } = useSession();
   const { busy, error, run } = useAction();
-  const [done, setDone] = useState<number | null>(null);
+  const [done, setDone] = useState<{ items: number; bills: number } | null>(null);
   return (
     <div className="card">
       <h2>Demo items</h2>
       <p className="muted">
-        Adds sample stock to this store so you can try billing: Banarasi and cotton sarees, formal shirts in 5 sizes and 4 colours, kurtis, cambric and voile fabric by the
-        metre, dupattas, jeans, kids t-shirts, bedsheets and a blazer at 18% GST. They come in through three supplier bills with prices set, exactly as you would do it.
-        Can be added once.
+        For testing. Enters the Archraj Creation bill no. 2541 (6 saree designs, ₹42,634 with 5% IGST) as a purchase and prices it 10-15% over cost, plus three sample
+        supplier bills (sarees, shirts in sizes and colours, kurtis, fabric by the metre, dupattas, jeans, kids wear, a blazer at 18%). Then makes 5 test sale bills with
+        made-up customers, one of them on khata. Can be added once.
       </p>
-      {done !== null ? <Alert kind="success">{done} demo items added with stock. Open Billing and search "shirt" or "saree".</Alert> : null}
+      {done !== null ? <Alert kind="success">{done.items} demo items added with stock, and {done.bills} test bills made. See Bills & returns, Khata and Reports.</Alert> : null}
       <Alert>{error}</Alert>
-      <Button variant="secondary" busy={busy} onClick={() => void run(async () => setDone((await post('/demo/load-items', { storeId })).items))}>
+      <Button variant="secondary" busy={busy} onClick={() => void run(async () => setDone(await post('/demo/load-items', { storeId })))}>
         Load demo items
       </Button>
     </div>

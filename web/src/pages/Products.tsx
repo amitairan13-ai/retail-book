@@ -45,7 +45,7 @@ export function ProductsPage() {
             <span className="muted">Enter a supplier bill under Purchases → New purchase, or add an item here.</span>
             {isOwner ? (
               <>
-                <span className="muted">Just looking around? Fill the shop with sample sarees, shirts, kurtis, fabric and more.</span>
+                <span className="muted">Just testing? Load the Archraj Creation bill plus sample sarees, shirts, fabric and more, with 5 test sale bills.</span>
                 <Button busy={demo.busy} onClick={() => void demo.run(async () => { await post('/demo/load-items', { storeId }); await reload(); })}>
                   Load demo items
                 </Button>
