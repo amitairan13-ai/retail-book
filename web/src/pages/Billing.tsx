@@ -7,7 +7,7 @@ import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNum
 import { computeBill, pctToBp, type BillTotals } from '../../../server/src/gst';
 import { Icon } from '../components/Icon';
 import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
-import { findOffline, isNetworkError, markOffline, markOnline, nextDeviceRef, queueBill, refreshCatalog, searchOffline } from '../offline';
+import { findOffline, isNetworkError, itemsInCategory, listCategories, markOffline, markOnline, nextDeviceRef, queueBill, refreshCatalog, searchOffline } from '../offline';
 
 interface CartItem {
   variantId: string;
@@ -118,7 +118,8 @@ export function BillingPage() {
   const [cart, setCart] = useSavedCart(storeId);
   const [scan, setScan] = useState('');
   const [scanError, setScanError] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
+  const [chip, setChip] = useState<string | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
   const [results, setResults] = useState<any[]>([]);
   const [customer, setCustomer] = useState<{ id: string; name: string; khataBalancePaise: number } | null | 'new'>(null);
   const [held, setHeld] = useHeldCarts(storeId);
@@ -126,6 +127,7 @@ export function BillingPage() {
   const [metres, setMetres] = useState('');
   const [cashGiven, setCashGiven] = useState('');
   const [showHeld, setShowHeld] = useState(false);
+  const [split, setSplit] = useState(false);
   const printAfterRef = useRef(false);
   const [camera, setCamera] = useState(false);
   const mobileRef = useRef<HTMLInputElement>(null);
@@ -134,12 +136,13 @@ export function BillingPage() {
   const payAllRef = useRef<(m: 'cash' | 'upi' | 'card') => void>(() => {});
   const scanRef = useRef<HTMLInputElement>(null);
   const sale = useAction();
-  const debounced = useDebounced(search, 250);
+  const searchText = /^\d*$/.test(scan.trim()) ? '' : scan.trim();
+  const debounced = useDebounced(searchText, 250);
 
   // Keep this store's item list on the device, so the counter can bill without internet.
   useEffect(() => {
     if (!storeId) return;
-    void refreshCatalog(storeId, 0); // fresh list each time billing opens (new items, new prices)
+    void refreshCatalog(storeId, 0).then(async () => setCategories(await listCategories(storeId).catch(() => []))); // fresh list each time billing opens
     const t = setInterval(() => void refreshCatalog(storeId), 10 * 60_000);
     return () => clearInterval(t);
   }, [storeId]);
@@ -174,9 +177,10 @@ export function BillingPage() {
   useEffect(() => {
     let live = true;
     if (debounced.trim().length < 2) {
-      setResults([]);
+      if (!chip) setResults([]);
       return;
     }
+    setChip(null);
     get(`/variants/search${qs({ q: debounced.trim(), storeId })}`)
       .then((r) => live && setResults(r.variants))
       .catch(async (err) => {
@@ -269,12 +273,32 @@ export function BillingPage() {
     e.preventDefault();
     const code = scan.trim();
     if (!code) return;
+    // Typed a name and the list shows matches: Enter adds the first one.
+    if (!/^\d+$/.test(code) && results.length > 0 && !chip) {
+      setScan('');
+      setResults([]);
+      addVariant(results[0]);
+      scanRef.current?.focus();
+      return;
+    }
     setScan('');
+    setResults([]);
     await addByCode(code);
     // Return to the scan box for the next item, but never steal focus if the cashier has
     // already moved on (e.g. started typing the cash amount while the lookup was running).
     const active = document.activeElement;
     if (!active || active === document.body || active === scanRef.current) scanRef.current?.focus();
+  };
+
+  // Group chips (Sarees, Fabric by metre…): list that group's items from the list kept on the device.
+  const pickCategory = async (c: string) => {
+    if (chip === c) {
+      setChip(null);
+      setResults([]);
+      return;
+    }
+    setChip(c);
+    setResults(storeId ? await itemsInCategory(storeId, c).catch(() => []) : []);
   };
 
   const updateItem = (id: string, patch: Partial<CartItem>) => setCart((c) => ({ ...c, items: c.items.map((i) => (i.variantId === id ? { ...i, ...patch } : i)) }));
@@ -314,6 +338,11 @@ export function BillingPage() {
   const due = totals?.total ?? 0;
   const remaining = due - paidSum;
 
+  // Which single mode pays the whole bill right now (null: split, or nothing entered yet).
+  const usedModes = (['cash', 'upi', 'card', 'credit', 'udhaar'] as const).filter((k) => (toPaise(cart.pay[k]) ?? 0) > 0);
+  // Two modes, credit note or udhaar always show the full split view (also for a resumed held bill).
+  const splitView = split || usedModes.length > 1 || usedModes.some((k) => k === 'credit' || k === 'udhaar');
+  const payMode = (['cash', 'upi', 'card'] as const).find((m) => due > 0 && toPaise(cart.pay[m]) === due && paidSum === due) ?? null;
   const payAll = (method: 'cash' | 'upi' | 'card') => setCart((c) => ({ ...c, pay: { ...emptyPay, upiRef: c.pay.upiRef, cardRef: c.pay.cardRef, [method]: paiseToInput(due) } }));
 
   const completeSale = () =>
@@ -349,6 +378,7 @@ export function BillingPage() {
       const finish = (path: string) => {
         setCart(emptyCart());
         setCashGiven('');
+        setSplit(false);
         const print = printAfterRef.current;
         printAfterRef.current = false;
         navigate(`${path}?new=1${print ? '&print=1' : ''}`);
@@ -404,7 +434,11 @@ export function BillingPage() {
     if (totals && remaining === 0 && paidOk && buyerOk) void completeSale();
     else printAfterRef.current = false;
   };
-  payAllRef.current = (m) => totals && payAll(m);
+  payAllRef.current = (m) => {
+    if (!totals) return;
+    setSplit(false);
+    payAll(m);
+  };
 
   const clearCart = () => {
     if (cart.items.length === 0 || window.confirm('Clear this bill?')) setCart(emptyCart());
@@ -438,36 +472,41 @@ export function BillingPage() {
     <div className="billing">
       <section className="billing-main">
         <form onSubmit={onScan} className="scan-row">
-          <label className="sr-only" htmlFor="scan">
-            Scan barcode
-          </label>
-          <input id="scan" ref={scanRef} className="scan-input" placeholder="Scan barcode or type SKU, then Enter (F2)" value={scan} onChange={(e) => setScan(e.target.value)} autoComplete="off" />
-          {cameraScanSupported() ? (
-            <Button type="button" variant="secondary" onClick={() => setCamera(true)} aria-label="Scan with camera" title="Scan with camera">
-              <Icon name="camera" />
-            </Button>
-          ) : null}
-          <Button type="submit" variant="secondary" className="hide-sm">
-            Add
-          </Button>
-        </form>
-        {camera ? <CameraScanner onCode={addByCode} onClose={() => { setCamera(false); scanRef.current?.focus(); }} /> : null}
-        <Alert>{scanError}</Alert>
-        <div className="search-box with-icon">
-          <Icon name="search" size={18} className="field-icon" />
-          <label className="sr-only" htmlFor="item-search">
-            Search items
-          </label>
-          <input id="item-search" placeholder="Or search by name, brand, SKU…" value={search} onChange={(e) => setSearch(e.target.value)} autoComplete="off" />
+          <div className="scan-box">
+            <svg aria-hidden="true" width="24" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14" />
+            </svg>
+            <label className="sr-only" htmlFor="scan">
+              Scan barcode or search items
+            </label>
+            <input
+              id="scan"
+              ref={scanRef}
+              className="scan-input"
+              placeholder="Scan barcode, or type item name / SKU…"
+              value={scan}
+              onChange={(e) => setScan(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setResults([]);
+              }}
+              autoComplete="off"
+            />
+            <kbd className="hide-sm">F2</kbd>
+            {cameraScanSupported() ? (
+              <button type="button" className="icon-btn" onClick={() => setCamera(true)} aria-label="Scan with camera" title="Scan with camera">
+                <Icon name="camera" />
+              </button>
+            ) : null}
+          </div>
           {results.length > 0 ? (
-            <ul className="search-results" role="listbox">
+            <ul className="search-results" role="listbox" aria-label="Matching items">
               {results.map((v) => (
                 <li key={v.id}>
                   <button
                     type="button"
                     onClick={() => {
                       addVariant(v);
-                      setSearch('');
+                      setScan('');
                       setResults([]);
                       scanRef.current?.focus();
                     }}
@@ -476,14 +515,26 @@ export function BillingPage() {
                       <strong>{v.productName}</strong> {variantLabel(v)} <span className="muted">{v.sku}</span>
                     </span>
                     <span>
-                      {money(v.pricePaise)} <span className={v.stock > 0 ? 'muted' : 'warn-text'}>· {v.stock} in stock</span>
+                      {money(v.pricePaise)}
+                      {v.unit === 'm' ? ' /m' : ''} <span className={v.stock > 0 ? 'muted' : 'warn-text'}>· {qtyText(Math.max(0, Number(v.stock) || 0), v.unit === 'm' ? 'm' : 'pc')} left</span>
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
           ) : null}
-        </div>
+        </form>
+        {camera ? <CameraScanner onCode={addByCode} onClose={() => { setCamera(false); scanRef.current?.focus(); }} /> : null}
+        <Alert>{scanError}</Alert>
+        {categories.length > 0 ? (
+          <div className="chips" role="group" aria-label="Item groups">
+            {categories.map((c) => (
+              <button key={c} type="button" className={`chip-btn ${chip === c ? 'on' : ''}`} aria-pressed={chip === c} onClick={() => void pickCategory(c)}>
+                {c}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         {cart.items.length === 0 ? (
           <div className="empty empty-big">
@@ -491,6 +542,16 @@ export function BillingPage() {
             <strong>Scan an item to start a bill</strong>
             <span className="muted">Use a barcode scanner, {cameraScanSupported() ? 'the camera button, ' : ''}or search by name.</span>
             <span className="muted hide-sm small">Shortcuts: F2 scan · F4 customer · F8 all cash · F9 complete sale · F10 save &amp; print</span>
+          </div>
+        ) : null}
+        {cart.items.length === 0 ? (
+          <div className="tips hide-sm">
+            <div className="tip">
+              <strong>GST comes from the supplier.</strong> Each item carries the rate set for its supplier in the ledger, 5% or 18%. Scan and bill; nothing to choose at the counter.
+            </div>
+            <div className="tip">
+              <strong>Fabric by length.</strong> Scan the roll, type 2.75 and press Enter. Stock comes off that roll in metres, down to the last cut piece.
+            </div>
           </div>
         ) : (
           <div className="table-wrap">
@@ -501,6 +562,7 @@ export function BillingPage() {
                   <th className="hide-sm">HSN</th>
                   <th className="num">Qty</th>
                   <th className="num">Rate{taxMode === 'incl' ? ' (incl.)' : ''}</th>
+                  <th className="hide-sm">GST</th>
                   <th className="num">Disc %</th>
                   <th className="num">Amount</th>
                   <th />
@@ -514,7 +576,7 @@ export function BillingPage() {
                       <td className="cell-item">
                         <div className="item-name">{i.productName}</div>
                         <div className="muted small">
-                          {[variantLabel(i), i.sku, i.gstRateBp !== undefined ? `GST ${rate(i.gstRateBp)}` : ''].filter(Boolean).join(' · ')}
+                          {[variantLabel(i), i.sku].filter(Boolean).join(' · ')}
                           {i.qty > i.stock ? <span className="warn-text"> · only {qtyText(Math.max(0, i.stock), i.unit)} in stock</span> : null}
                         </div>
                       </td>
@@ -545,6 +607,12 @@ export function BillingPage() {
                       <td className="num" data-label="Rate">
                         {money(i.pricePaise)}
                         {i.unit === 'm' ? ' /m' : ''}
+                      </td>
+                      <td className="hide-sm" data-label="GST">
+                        <span className={`chip ${i.gstRateBp > 500 ? 'chip-warn' : ''}`}>
+                          {rate(i.gstRateBp)}
+                          {i.unit === 'm' ? ' · fabric' : ''}
+                        </span>
                       </td>
                       <td className="num" data-label="Disc %">
                         <input
@@ -579,187 +647,226 @@ export function BillingPage() {
         )}
       </section>
 
-      <aside className="billing-side card">
-        <div className="side-head">
-          <h2>Customer</h2>
-          <div className="seg" role="group" aria-label="Bill type">
-            <button type="button" className={!cart.b2b ? 'on' : ''} aria-pressed={!cart.b2b} onClick={() => setCart({ ...cart, b2b: false })}>
-              B2C
-            </button>
-            <button type="button" className={cart.b2b ? 'on' : ''} aria-pressed={cart.b2b} onClick={() => setCart({ ...cart, b2b: true })}>
-              B2B (GSTIN)
-            </button>
-          </div>
-        </div>
-        <div className="row2">
-          <div className="field">
-            <label htmlFor="cust-mobile">Mobile</label>
-            <input id="cust-mobile" ref={mobileRef} inputMode="numeric" maxLength={10} placeholder="Optional" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} />
-          </div>
-          <div className="field">
-            <label htmlFor="cust-name">Name</label>
-            <input id="cust-name" value={cart.customerName} onChange={(e) => setCart({ ...cart, customerName: e.target.value })} placeholder={customer === 'new' ? 'New customer' : ''} />
-          </div>
-        </div>
-        {customer === 'new' ? (
-          <div className="field-hint">New customer. Saved with this bill.</div>
-        ) : customer ? (
-          <div className="field-hint">
-            Returning customer.
-            {customer.khataBalancePaise > 0 ? <span className="warn-text"> Owes {money(customer.khataBalancePaise)} on khata.</span> : null}
-          </div>
-        ) : null}
-        {cart.b2b ? (
-          <div className="b2b-box">
-            <div className="row2">
-              <div className="field">
-                <label htmlFor="buyer-gstin">Buyer GSTIN</label>
-                <input
-                  id="buyer-gstin"
-                  maxLength={15}
-                  autoComplete="off"
-                  value={cart.buyerGstin}
-                  aria-invalid={cart.buyerGstin !== '' && !GSTIN_RE.test(buyerGstin) ? true : undefined}
-                  onChange={(e) => setCart({ ...cart, buyerGstin: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })}
-                  placeholder="15 characters"
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="buyer-name">Business name</label>
-                <input id="buyer-name" maxLength={160} value={cart.buyerName} onChange={(e) => setCart({ ...cart, buyerName: e.target.value })} />
-              </div>
+      <aside className="billing-side">
+        <div className="card side-card">
+          <div className="side-head">
+            <h2>Customer</h2>
+            <div className="seg" role="group" aria-label="Bill type">
+              <button type="button" className={!cart.b2b ? 'on' : ''} aria-pressed={!cart.b2b} onClick={() => setCart({ ...cart, b2b: false })}>
+                B2C
+              </button>
+              <button type="button" className={cart.b2b ? 'on' : ''} aria-pressed={cart.b2b} onClick={() => setCart({ ...cart, b2b: true })}>
+                B2B (GSTIN)
+              </button>
             </div>
-            {!store?.gstin ? (
-              <div className="field-hint">Your store has no GSTIN, so this is a bill of supply with no GST.</div>
-            ) : GSTIN_RE.test(buyerGstin) ? (
-              <div className="field-hint">
-                Place of supply: <strong>{interState ? `Other state (${buyerGstin.slice(0, 2)}) → IGST` : 'Same state → CGST + SGST'}</strong>
+          </div>
+          <div className="field">
+            <label htmlFor="cust-mobile">Mobile number (for WhatsApp bill &amp; khata)</label>
+            <input id="cust-mobile" aria-label="Mobile" ref={mobileRef} inputMode="numeric" maxLength={10} placeholder="10-digit mobile" value={cart.mobile} onChange={(e) => setCart({ ...cart, mobile: e.target.value.replace(/\D/g, '') })} />
+          </div>
+          {cart.mobile || cart.customerName ? (
+            <div className="field">
+              <label htmlFor="cust-name">Name</label>
+              <input id="cust-name" value={cart.customerName} onChange={(e) => setCart({ ...cart, customerName: e.target.value })} placeholder={customer === 'new' ? 'New customer' : ''} />
+            </div>
+          ) : null}
+          {customer === 'new' ? (
+            <div className="field-hint">New customer. Saved with this bill.</div>
+          ) : customer ? (
+            <div className="field-hint">
+              Returning customer.
+              {customer.khataBalancePaise > 0 ? <span className="warn-text"> Owes {money(customer.khataBalancePaise)} on khata.</span> : null}
+            </div>
+          ) : null}
+          {cart.b2b ? (
+            <div className="b2b-box">
+              <div className="row2">
+                <div className="field">
+                  <label htmlFor="buyer-gstin">Buyer GSTIN</label>
+                  <input
+                    id="buyer-gstin"
+                    maxLength={15}
+                    autoComplete="off"
+                    value={cart.buyerGstin}
+                    aria-invalid={cart.buyerGstin !== '' && !GSTIN_RE.test(buyerGstin) ? true : undefined}
+                    onChange={(e) => setCart({ ...cart, buyerGstin: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })}
+                    placeholder="15 characters"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="buyer-name">Business name</label>
+                  <input id="buyer-name" maxLength={160} value={cart.buyerName} onChange={(e) => setCart({ ...cart, buyerName: e.target.value })} />
+                </div>
               </div>
-            ) : cart.buyerGstin ? (
-              <div className="field-error">GSTIN must be 15 characters, starting with the 2-digit state code.</div>
+              {cart.buyerGstin && !GSTIN_RE.test(buyerGstin) ? <div className="field-error">GSTIN must be 15 characters, starting with the 2-digit state code.</div> : null}
+            </div>
+          ) : null}
+          <div className="sub-line">
+            {!store?.gstin ? (
+              'No GSTIN on this store: bill of supply, no GST.'
+            ) : (
+              <>
+                Place of supply: <strong>{interState ? `Other state (${buyerGstin.slice(0, 2)})` : 'Same state'}</strong> → {interState ? 'IGST' : 'CGST + SGST'}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="card side-card">
+          <Alert>{calc.error}</Alert>
+          <dl className="totals">
+            <dt>Items</dt>
+            <dd>
+              {cart.items.length} lines{cart.items.length ? ` · ${itemsText(cart.items)}` : ''}
+            </dd>
+            {totals ? (
+              <>
+                <dt>Total</dt>
+                <dd>{money(totals.gross)}</dd>
+              </>
             ) : null}
+            {totals && totals.discount > 0 ? (
+              <>
+                <dt>Discount</dt>
+                <dd>−{money(totals.discount)}</dd>
+              </>
+            ) : null}
+            {totals && taxMode === 'excl' ? (
+              <>
+                <dt>Net amount</dt>
+                <dd>{money(totals.amount)}</dd>
+                <dt>GST added</dt>
+                <dd>+{money(totals.gst)}</dd>
+              </>
+            ) : null}
+            <dt>Round off</dt>
+            <dd>{totals ? money(totals.roundOff) : '–'}</dd>
+          </dl>
+          <div className="to-pay">
+            <span>To pay</span>
+            <strong className="grand">{money(due)}</strong>
           </div>
-        ) : null}
-
-        <h2>Bill</h2>
-        <Alert>{calc.error}</Alert>
-        <dl className="totals">
-          <dt>Items</dt>
-          <dd>
-            {cart.items.length} lines · {itemsText(cart.items)}
-          </dd>
-          {totals ? (
-            <>
-              <dt>Total</dt>
-              <dd>{money(totals.gross)}</dd>
-            </>
-          ) : null}
-          {totals && totals.discount > 0 ? (
-            <>
-              <dt>Discount</dt>
-              <dd>−{money(totals.discount)}</dd>
-            </>
-          ) : null}
-          {totals && taxMode === 'excl' ? (
-            <>
-              <dt>Net amount</dt>
-              <dd>{money(totals.amount)}</dd>
-              <dt>GST added</dt>
-              <dd>+{money(totals.gst)}</dd>
-            </>
-          ) : null}
-          {totals && totals.roundOff !== 0 ? (
-            <>
-              <dt>Round off</dt>
-              <dd>{money(totals.roundOff)}</dd>
-            </>
-          ) : null}
-          <dt className="grand">To pay</dt>
-          <dd className="grand">{money(due)}</dd>
-        </dl>
-
-        <h2 id="payment" ref={payRef}>Payment</h2>
-        <div className="quick-pay">
-          {(['cash', 'upi', 'card'] as const).map((m) => (
-            <Button key={m} type="button" variant="secondary" disabled={!totals} onClick={() => payAll(m)}>
-              All {methodName[m]}
-            </Button>
-          ))}
         </div>
-        <div className="pay-grid">
-          <label htmlFor="pay-cash">Cash</label>
-          <input id="pay-cash" inputMode="decimal" value={cart.pay.cash} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, cash: e.target.value } })} />
-          <span />
-          <label htmlFor="pay-upi">UPI</label>
-          <input id="pay-upi" inputMode="decimal" value={cart.pay.upi} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, upi: e.target.value } })} />
-          <input aria-label="UPI reference" placeholder="Ref (optional)" value={cart.pay.upiRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, upiRef: e.target.value } })} />
-          <label htmlFor="pay-card">Card</label>
-          <input id="pay-card" inputMode="decimal" value={cart.pay.card} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, card: e.target.value } })} />
-          <input aria-label="Card reference" placeholder="Last 4 / ref" value={cart.pay.cardRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, cardRef: e.target.value } })} />
-          <label htmlFor="pay-credit">Credit note</label>
-          <input id="pay-credit" inputMode="decimal" value={cart.pay.credit} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, credit: e.target.value } })} />
-          <input aria-label="Credit note number" placeholder="Note no." value={cart.pay.creditNo} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, creditNo: e.target.value.toUpperCase() } })} />
-          <label htmlFor="pay-udhaar">Udhaar</label>
-          <input
-            id="pay-udhaar"
-            inputMode="decimal"
-            disabled={!validMobile && !cart.pay.udhaar}
-            value={cart.pay.udhaar}
-            onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, udhaar: e.target.value } })}
-          />
-          {validMobile ? (
-            <button type="button" className="link-btn small" disabled={!totals || remaining + udhaarPaise <= 0} onClick={() => setCart({ ...cart, pay: { ...cart.pay, udhaar: paiseToInput(Math.max(0, remaining + udhaarPaise)) } })}>
-              Rest on khata
+
+        <div className="card side-card">
+          <h2 id="payment" ref={payRef}>
+            Payment
+          </h2>
+          <div className="pay-modes" role="group" aria-label="Payment mode">
+            {(['cash', 'upi', 'card'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={!splitView && payMode === m ? 'on' : ''}
+                aria-pressed={!splitView && payMode === m}
+                disabled={!totals}
+                onClick={() => {
+                  setSplit(false);
+                  payAll(m);
+                }}
+              >
+                {methodName[m]}
+              </button>
+            ))}
+            <button type="button" className={splitView ? 'on' : ''} aria-pressed={splitView} disabled={!totals} onClick={() => setSplit(true)}>
+              Split
             </button>
+          </div>
+          {splitView ? (
+            <div className="pay-grid">
+              <label htmlFor="pay-cash">Cash</label>
+              <input id="pay-cash" inputMode="decimal" value={cart.pay.cash} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, cash: e.target.value } })} />
+              <span />
+              <label htmlFor="pay-upi">UPI</label>
+              <input id="pay-upi" inputMode="decimal" value={cart.pay.upi} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, upi: e.target.value } })} />
+              <input aria-label="UPI reference" placeholder="Ref (optional)" value={cart.pay.upiRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, upiRef: e.target.value } })} />
+              <label htmlFor="pay-card">Card</label>
+              <input id="pay-card" inputMode="decimal" value={cart.pay.card} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, card: e.target.value } })} />
+              <input aria-label="Card reference" placeholder="Last 4 / ref" value={cart.pay.cardRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, cardRef: e.target.value } })} />
+              <label htmlFor="pay-credit">Credit note</label>
+              <input id="pay-credit" inputMode="decimal" value={cart.pay.credit} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, credit: e.target.value } })} />
+              <input aria-label="Credit note number" placeholder="Note no." value={cart.pay.creditNo} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, creditNo: e.target.value.toUpperCase() } })} />
+              <label htmlFor="pay-udhaar">Udhaar</label>
+              <input id="pay-udhaar" inputMode="decimal" disabled={!validMobile && !cart.pay.udhaar} value={cart.pay.udhaar} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, udhaar: e.target.value } })} />
+              {validMobile ? (
+                <button type="button" className="link-btn small" disabled={!totals || remaining + udhaarPaise <= 0} onClick={() => setCart({ ...cart, pay: { ...cart.pay, udhaar: paiseToInput(Math.max(0, remaining + udhaarPaise)) } })}>
+                  Rest on khata
+                </button>
+              ) : (
+                <span className="muted small">needs mobile</span>
+              )}
+            </div>
           ) : (
-            <span className="muted small">needs mobile</span>
+            <>
+              {payMode === 'upi' ? (
+                <input className="pay-ref" aria-label="UPI reference" placeholder="UPI ref (optional)" value={cart.pay.upiRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, upiRef: e.target.value } })} />
+              ) : payMode === 'card' ? (
+                <input className="pay-ref" aria-label="Card reference" placeholder="Card last 4 / ref (optional)" value={cart.pay.cardRef} onChange={(e) => setCart({ ...cart, pay: { ...cart.pay, cardRef: e.target.value } })} />
+              ) : null}
+              <button
+                type="button"
+                className="udhaar-row"
+                disabled={!totals || !validMobile}
+                onClick={() => {
+                  setSplit(true);
+                  setCart({ ...cart, pay: { ...emptyPay, upiRef: cart.pay.upiRef, cardRef: cart.pay.cardRef, udhaar: paiseToInput(due) } });
+                }}
+              >
+                <strong>Udhaar · add to khata</strong>
+                <span className="muted small">{validMobile ? 'whole bill' : 'needs mobile'}</span>
+              </button>
+            </>
           )}
-        </div>
-        {totals && (toPaise(cart.pay.cash) ?? 0) > 0 ? (
-          <div className="field cash-given">
-            <label htmlFor="cash-given">Cash received from customer ₹</label>
-            <input id="cash-given" inputMode="decimal" value={cashGiven} onChange={(e) => setCashGiven(e.target.value)} placeholder={cart.pay.cash} />
-            {(() => {
-              const given = toPaise(cashGiven);
-              const cash = toPaise(cart.pay.cash) ?? 0;
-              if (!cashGiven || given === null) return null;
-              return given >= cash ? <div className="field-hint"><strong>Return {money(given - cash)}</strong></div> : <div className="field-error">Short by {money(cash - given)}</div>;
-            })()}
+          {totals && (toPaise(cart.pay.cash) ?? 0) > 0 ? (
+            <div className="field cash-given">
+              <label htmlFor="cash-given">Cash received from customer ₹</label>
+              <input id="cash-given" inputMode="decimal" value={cashGiven} onChange={(e) => setCashGiven(e.target.value)} placeholder={cart.pay.cash} />
+              {(() => {
+                const given = toPaise(cashGiven);
+                const cash = toPaise(cart.pay.cash) ?? 0;
+                if (!cashGiven || given === null) return null;
+                return given >= cash ? <div className="field-hint"><strong>Return {money(given - cash)}</strong></div> : <div className="field-error">Short by {money(cash - given)}</div>;
+              })()}
+            </div>
+          ) : null}
+          {totals ? (
+            <div className={`remaining ${remaining === 0 ? 'ok' : 'due'}`} role="status">
+              {!paidOk ? 'Check the payment amounts.' : remaining === 0 ? 'Payment matches the bill.' : remaining > 0 ? `${money(remaining)} still to collect` : `${money(-remaining)} too much`}
+            </div>
+          ) : null}
+          <Alert>{sale.error}</Alert>
+          <Button
+            className="wide big"
+            busy={sale.busy && printAfterRef.current}
+            disabled={!totals || remaining !== 0 || !paidOk || !buyerOk || sale.busy}
+            onClick={() => {
+              printAfterRef.current = true;
+              void completeSale();
+            }}
+          >
+            Save &amp; print bill <kbd className="hide-sm">F10</kbd>
+          </Button>
+          <div className="row2 hold-row">
+            <Button variant="secondary" busy={sale.busy && !printAfterRef.current} disabled={!totals || remaining !== 0 || !paidOk || !buyerOk || sale.busy} onClick={() => void completeSale()}>
+              Complete sale
+            </Button>
+            <Button variant="secondary" onClick={holdCart} disabled={sale.busy || cart.items.length === 0}>
+              Hold bill
+            </Button>
           </div>
-        ) : null}
-        {totals ? (
-          <div className={`remaining ${remaining === 0 ? 'ok' : 'due'}`} role="status">
-            {!paidOk ? 'Check the payment amounts.' : remaining === 0 ? 'Payment matches the bill.' : remaining > 0 ? `${money(remaining)} still to collect` : `${money(-remaining)} too much`}
+          <div className="row2 hold-row">
+            {held.length > 0 ? (
+              <Button variant="ghost" onClick={() => setShowHeld(true)}>
+                Bills on hold ({held.length})
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button variant="ghost" onClick={clearCart} disabled={sale.busy || cart.items.length === 0}>
+              Clear bill
+            </Button>
           </div>
-        ) : null}
-        <Alert>{sale.error}</Alert>
-        <Button className="wide big" busy={sale.busy} disabled={!totals || remaining !== 0 || !paidOk || !buyerOk} onClick={() => void completeSale()}>
-          Complete sale {totals ? money(due) : ''} <kbd className="hide-sm">F9</kbd>
-        </Button>
-        <Button
-          className="wide hide-sm"
-          variant="secondary"
-          disabled={!totals || remaining !== 0 || !paidOk || !buyerOk || sale.busy}
-          onClick={() => {
-            printAfterRef.current = true;
-            void completeSale();
-          }}
-        >
-          Save &amp; print bill <kbd>F10</kbd>
-        </Button>
-        <div className="row2 hold-row">
-          <Button variant="secondary" onClick={holdCart} disabled={sale.busy || cart.items.length === 0}>
-            Hold bill
-          </Button>
-          <Button variant="ghost" onClick={clearCart} disabled={sale.busy}>
-            Clear bill
-          </Button>
         </div>
-        {held.length > 0 ? (
-          <Button className="wide" variant="ghost" onClick={() => setShowHeld(true)}>
-            Bills on hold ({held.length})
-          </Button>
-        ) : null}
       </aside>
 
       {metreFor ? (

@@ -14,6 +14,7 @@ export interface CatalogItem {
   id: string;
   productName: string;
   brand?: string;
+  category?: string;
   size: string;
   colour: string;
   sku: string;
@@ -197,6 +198,24 @@ export async function searchOffline(storeId: string, q: string, limit = 20): Pro
   return out;
 }
 
+/** Item groups for the chips above the bill (from each item's category), most items first. */
+export async function listCategories(storeId: string, max = 12): Promise<string[]> {
+  const c = await loadCatalog(storeId);
+  if (!c) return [];
+  const n = new Map<string, number>();
+  for (const v of c.catalog.variants) {
+    const k = (v.category ?? '').trim();
+    if (k) n.set(k, (n.get(k) ?? 0) + 1);
+  }
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, max).map(([k]) => k);
+}
+
+export async function itemsInCategory(storeId: string, category: string, limit = 40): Promise<CatalogItem[]> {
+  const c = await loadCatalog(storeId);
+  if (!c) return [];
+  return c.catalog.variants.filter((v) => v.category === category).slice(0, limit);
+}
+
 /** Keeps the on-device stock roughly right after an offline sale. */
 async function takeLocalStock(storeId: string, lines: { variantId: string; qty: number }[]) {
   const c = await loadCatalog(storeId);
@@ -211,7 +230,7 @@ async function takeLocalStock(storeId: string, lines: { variantId: string; qty: 
 
 // ---------- outbox ----------
 
-function deviceId(): string {
+export function deviceId(): string {
   let id = localStorage.getItem('rb.deviceId');
   if (!id || !/^[A-Z0-9]{4}$/.test(id)) {
     const n = crypto.getRandomValues(new Uint32Array(1))[0]!;

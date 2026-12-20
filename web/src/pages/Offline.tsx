@@ -35,7 +35,11 @@ export function SyncBadge() {
         Offline: billing still works
       </span>
     );
-  return null;
+  return (
+    <span className="sync-pill sync-ok" title="Everything is saved on the server. If the internet drops, billing keeps working.">
+      <span className="dot" aria-hidden /> Synced · works offline
+    </span>
+  );
 }
 
 /** The receipt of a bill made offline, straight after the sale (prints like any bill). */

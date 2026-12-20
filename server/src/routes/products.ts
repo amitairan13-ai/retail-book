@@ -55,7 +55,7 @@ function variantCols(withCost: boolean, alias = 'v') {
 const productCols = `p.id, p.name, p.category, p.brand, p.hsn, p.gst_rate_bp AS "gstRateBp", p.unit, p.supplier_id AS "supplierId",
   (SELECT name FROM suppliers su WHERE su.id = p.supplier_id) AS "supplierName", p.active`;
 const productReturning = `id, name, category, brand, hsn, gst_rate_bp AS "gstRateBp", unit, supplier_id AS "supplierId", active`;
-const itemCols = `p.name AS "productName", p.brand, p.hsn, p.gst_rate_bp AS "gstRateBp", p.unit`;
+const itemCols = `p.name AS "productName", p.brand, p.category, p.hsn, p.gst_rate_bp AS "gstRateBp", p.unit`;
 
 /** Item GST: given on the item, else the supplier's ledger rate, else 5%. */
 async function supplierRate(tx: Queryable, orgId: string, supplierId: string | null | undefined): Promise<number | null> {

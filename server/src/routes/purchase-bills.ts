@@ -44,6 +44,16 @@ const purchaseBillSchema = z.object({
     .max(300),
 });
 
+const SIZE_RE = /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-6]XL|FREE|\d{1,3}|\d{1,2}-\d{1,2}Y)$/i;
+/** "M Navy" -> size M, colour Navy; "42 Charcoal" -> 42 / Charcoal; "Maroon" -> colour only. Keeps the size x colour grid right. */
+export function splitVariant(text: string): { size: string; colour: string } {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (!t) return { size: '', colour: '' };
+  const [first, ...rest] = t.split(' ');
+  if (SIZE_RE.test(first!)) return { size: first!.toUpperCase() === 'FREE' ? 'Free' : first!.toUpperCase(), colour: rest.join(' ') };
+  return { size: '', colour: t };
+}
+
 async function nextPurchaseNo(tx: Tx, orgId: string): Promise<number> {
   const { rows } = await tx.query<{ last_no: number }>(
     `INSERT INTO purchase_counters(org_id, last_no) VALUES ($1, 1)
@@ -169,14 +179,14 @@ export async function purchaseBillRoutes(app: FastifyInstance): Promise<void> {
           const vr = await tx.query(
             `SELECT id FROM variants WHERE product_id = $1 AND lower(trim(concat_ws(' ', NULLIF(size, ''), NULLIF(colour, '')))) = lower($2)
               ORDER BY created_at LIMIT 1`,
-            [productId, l.variant],
+            [productId, l.variant.replace(/\s+/g, ' ')],
           );
           let variantId: string = vr.rows[0]?.id;
           if (variantId) {
             await tx.query('UPDATE variants SET cost_paise = $2, active = true WHERE id = $1', [variantId, t.costPaise]);
           } else {
             const v = await insertVariant(tx, user.orgId, productId, {
-              size: l.variant, colour: '', mrpPaise: 0, pricePaise: 0, costPaise: t.costPaise, reorderLevel: 0, maxDiscountBp: 0,
+              ...splitVariant(l.variant), mrpPaise: 0, pricePaise: 0, costPaise: t.costPaise, reorderLevel: 0, maxDiscountBp: 0,
             });
             variantId = v.id;
           }

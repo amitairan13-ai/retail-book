@@ -23,6 +23,7 @@ import { khataRoutes } from './routes/khata.js';
 import { billRoutes } from './routes/bills.js';
 import { reportRoutes } from './routes/reports.js';
 import { backupRoutes } from './routes/backup.js';
+import { demoRoutes } from './routes/demo.js';
 import { adminRoutes } from './routes/admin.js';
 
 export interface AppOptions {
@@ -186,6 +187,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       await api.register(purchaseBillRoutes);
       await api.register(reportRoutes);
       await api.register(backupRoutes);
+      await api.register(demoRoutes);
       await api.register(adminRoutes, { prefix: '/admin' });
     },
     { prefix: '/api' },

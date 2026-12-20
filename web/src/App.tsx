@@ -22,39 +22,29 @@ import { LabelsPage } from './pages/Labels';
 import { ForcePasswordChange } from './pages/ForcePasswordChange';
 import { OfflineBillPage, OfflineBillsPage, SyncBadge } from './pages/Offline';
 import { reloadToNewVersion, useNewVersion } from './update';
+import { deviceId } from './offline';
 
 type Role = 'owner' | 'manager' | 'cashier';
 const ALL: Role[] = ['owner', 'manager', 'cashier'];
 const MGR: Role[] = ['owner', 'manager'];
-const NAV: { group: string; items: { to: string; label: string; icon: string; roles: Role[] }[] }[] = [
-  {
-    group: 'Sell',
-    items: [
-      { to: '/billing', label: 'Billing', icon: 'billing', roles: ALL },
-      { to: '/bills', label: 'Bills', icon: 'bills', roles: ALL },
-      { to: '/khata', label: 'Khata (udhaar)', icon: 'bills', roles: ALL },
-      { to: '/customers', label: 'Customers', icon: 'customers', roles: ALL },
-    ],
-  },
-  {
-    group: 'Stock',
-    items: [
-      { to: '/products', label: 'Products', icon: 'products', roles: ALL },
-      { to: '/stock', label: 'Stock', icon: 'stock', roles: MGR },
-      { to: '/purchases', label: 'Purchases', icon: 'purchases', roles: MGR },
-      { to: '/suppliers', label: 'Suppliers', icon: 'customers', roles: MGR },
-      { to: '/transfers', label: 'Transfers', icon: 'transfers', roles: MGR },
-    ],
-  },
-  {
-    group: 'Business',
-    items: [
-      { to: '/reports', label: 'Reports', icon: 'reports', roles: MGR },
-      { to: '/settings', label: 'Settings', icon: 'settings', roles: ALL },
-    ],
-  },
+// Same order as the counter design: selling first, then stock, money, reports.
+const NAV: { to: string; label: string; icon: string; roles: Role[] }[] = [
+  { to: '/billing', label: 'Billing', icon: 'billing', roles: ALL },
+  { to: '/bills', label: 'Bills & returns', icon: 'bills', roles: ALL },
+  { to: '/products', label: 'Items & stock', icon: 'products', roles: ALL },
+  { to: '/purchases', label: 'Purchases', icon: 'purchases', roles: MGR },
+  { to: '/suppliers', label: 'Suppliers', icon: 'customers', roles: MGR },
+  { to: '/khata', label: 'Khata (udhaar)', icon: 'bills', roles: ALL },
+  { to: '/customers', label: 'Customers', icon: 'customers', roles: ALL },
+  { to: '/stock', label: 'Stock count', icon: 'stock', roles: MGR },
+  { to: '/transfers', label: 'Transfers', icon: 'transfers', roles: MGR },
+  { to: '/reports', label: 'Reports & GSTR', icon: 'reports', roles: MGR },
+  { to: '/settings', label: 'Settings', icon: 'settings', roles: ALL },
 ];
-const MOBILE_TABS = ['/billing', '/bills', '/products', '/customers'];
+// The counter design's tabs; the rest sit under "More" so the bar never overflows.
+const TOP_TABS = ['/billing', '/bills', '/products', '/purchases', '/khata', '/reports'];
+const MOBILE_TABS = ['/billing', '/bills', '/products', '/khata'];
+
 
 function useInstall() {
   const [, force] = useState(0);
@@ -70,11 +60,17 @@ function useInstall() {
 export function App() {
   const { me, loading, stores, storeId, setStoreId, isOwner, logout } = useSession();
   const location = useLocation();
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('rb.nav') === 'rail');
+  const [userOpen, setUserOpen] = useState(false);
+  const [topMoreOpen, setTopMoreOpen] = useState(false);
+  const [topMorePos, setTopMorePos] = useState({ left: 0, top: 0 });
   const [moreOpen, setMoreOpen] = useState(false);
   const installable = useInstall();
   const newVersion = useNewVersion();
-  useEffect(() => setMoreOpen(false), [location.pathname]);
+  useEffect(() => {
+    setMoreOpen(false);
+    setUserOpen(false);
+    setTopMoreOpen(false);
+  }, [location.pathname]);
 
   if (loading) return <Loading label="Opening Retail Book…" />;
   if (!me) {
@@ -87,24 +83,57 @@ export function App() {
   }
   if (me.user.mustChangePassword) return <ForcePasswordChange />;
   const role = me.user.role;
-  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => i.roles.includes(role)) })).filter((g) => g.items.length);
-  const flat = groups.flatMap((g) => g.items);
+  const flat = NAV.filter((i) => i.roles.includes(role));
+  const topMore = flat.filter((n) => !TOP_TABS.includes(n.to));
   const tabs = flat.filter((i) => MOBILE_TABS.includes(i.to));
   const moreItems = flat.filter((i) => !MOBILE_TABS.includes(i.to));
   const activeStores = stores.filter((s) => s.active);
-  const toggleRail = () => {
-    localStorage.setItem('rb.nav', collapsed ? 'full' : 'rail');
-    setCollapsed(!collapsed);
-  };
+  const currentStore = stores.find((s) => s.id === storeId);
   const initials = me.user.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 
   return (
-    <div className={`shell ${collapsed ? 'rail' : ''}`}>
+    <div className="shell">
       <header className="topbar no-print">
         <div className="brand">
-          <img src="/icon.svg" alt="" width={30} height={30} />
           <span className="brand-name">{me.org.name}</span>
+          <span className="brand-sub">
+            {currentStore?.gstin ? `GSTIN ${currentStore.gstin}` : 'No GSTIN'} · Counter {deviceId()}
+          </span>
         </div>
+        <nav className="topnav" aria-label="Main">
+          {flat.filter((n) => TOP_TABS.includes(n.to)).map((n) => (
+            <NavLink key={n.to} to={n.to} className={({ isActive }) => (isActive ? 'active' : '')}>
+              {n.label}
+            </NavLink>
+          ))}
+          {topMore.length ? (
+            <div className="top-more">
+              <button
+                type="button"
+                className={topMore.some((m) => location.pathname.startsWith(m.to)) ? 'active' : ''}
+                aria-haspopup="true"
+                aria-expanded={topMoreOpen}
+                onClick={(e) => {
+                  // Fixed position, so a tab bar that scrolls sideways on tablets never clips the menu.
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setTopMorePos({ left: Math.min(r.left, window.innerWidth - 220), top: r.bottom + 6 });
+                  setTopMoreOpen(!topMoreOpen);
+                }}
+              >
+                More <span aria-hidden="true">▾</span>
+              </button>
+              {topMoreOpen ? (
+                <div className="top-more-pop" style={topMorePos} onMouseLeave={() => setTopMoreOpen(false)}>
+                  {topMore.map((n) => (
+                    <NavLink key={n.to} to={n.to} className={({ isActive }) => (isActive ? 'active' : '')}>
+                      {n.label}
+                    </NavLink>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </nav>
         <div className="topbar-right">
           <SyncBadge />
           {isOwner && activeStores.length > 1 ? (
@@ -120,50 +149,32 @@ export function App() {
             </label>
           ) : (
             <span className="store-chip">
-              <Icon name="store" size={18} /> {stores.find((s) => s.id === storeId)?.name}
+              <Icon name="store" size={18} /> {currentStore?.name}
             </span>
           )}
-          <div className="user-chip" title={`${me.user.name} · ${roleName[role]}`}>
-            <span className="avatar" aria-hidden>
+          <div className="user-menu">
+            <button className="avatar" onClick={() => setUserOpen(!userOpen)} aria-haspopup="menu" aria-expanded={userOpen} title={`${me.user.name} · ${roleName[role]}`}>
               {initials}
-            </span>
-            <span className="user-text">
-              <strong>{me.user.name}</strong>
-              <span>{roleName[role]}</span>
-            </span>
+            </button>
+            {userOpen ? (
+              <div className="user-pop" role="menu" onMouseLeave={() => setUserOpen(false)}>
+                <div className="who">
+                  <strong>{me.user.name}</strong>
+                  <div className="muted small">{roleName[role]}</div>
+                </div>
+                {installable ? (
+                  <button role="menuitem" onClick={() => void promptInstall()}>
+                    <Icon name="install" size={18} /> Install as an app
+                  </button>
+                ) : null}
+                <button role="menuitem" onClick={() => { setUserOpen(false); void logout(); }}>
+                  <Icon name="logout" size={18} /> Log out
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
       </header>
-
-      <nav className="sidenav no-print" aria-label="Main">
-        {groups.map((g) => (
-          <div className="nav-group" key={g.group}>
-            <div className="nav-group-title">{g.group}</div>
-            {g.items.map((n) => (
-              <NavLink key={n.to} to={n.to} className={({ isActive }) => (isActive ? 'active' : '')} title={n.label}>
-                <Icon name={n.icon} />
-                <span className="nav-label">{n.label}</span>
-              </NavLink>
-            ))}
-          </div>
-        ))}
-        <div className="nav-bottom">
-          {installable ? (
-            <button className="nav-btn" onClick={() => void promptInstall()} title="Install as an app">
-              <Icon name="install" />
-              <span className="nav-label">Install app</span>
-            </button>
-          ) : null}
-          <button className="nav-btn" onClick={() => void logout()} title="Log out">
-            <Icon name="logout" />
-            <span className="nav-label">Log out</span>
-          </button>
-          <button className="nav-btn collapse-btn" onClick={toggleRail} title={collapsed ? 'Show labels' : 'Hide labels'} aria-label={collapsed ? 'Show menu labels' : 'Hide menu labels'}>
-            <Icon name="chevron" className={collapsed ? 'flip' : ''} />
-            <span className="nav-label">Collapse menu</span>
-          </button>
-        </div>
-      </nav>
 
       <main className="content">
         {newVersion ? (

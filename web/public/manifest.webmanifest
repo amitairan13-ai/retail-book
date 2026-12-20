@@ -4,8 +4,8 @@
   "description": "Billing, GST, stock and reports for clothing shops.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f6f8f7",
-  "theme_color": "#047857",
+  "background_color": "#f6f4ef",
+  "theme_color": "#1b1f2a",
   "icons": [
     {
       "src": "/icon.svg",
