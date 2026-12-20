@@ -20,6 +20,7 @@ import { ReportsPage } from './pages/Reports';
 import { SettingsPage } from './pages/Settings';
 import { LabelsPage } from './pages/Labels';
 import { ForcePasswordChange } from './pages/ForcePasswordChange';
+import { OfflineBillPage, OfflineBillsPage, SyncBadge } from './pages/Offline';
 
 type Role = 'owner' | 'manager' | 'cashier';
 const ALL: Role[] = ['owner', 'manager', 'cashier'];
@@ -103,6 +104,7 @@ export function App() {
           <span className="brand-name">{me.org.name}</span>
         </div>
         <div className="topbar-right">
+          <SyncBadge />
           {isOwner && activeStores.length > 1 ? (
             <label className="store-pick">
               <Icon name="store" size={18} />
@@ -168,6 +170,8 @@ export function App() {
             <Route path="/" element={<Navigate to="/billing" replace />} />
             <Route path="/billing" element={<BillingPage />} />
             <Route path="/bills" element={<BillsPage />} />
+            <Route path="/bills/offline/:key" element={<OfflineBillPage />} />
+            <Route path="/offline-bills" element={<OfflineBillsPage />} />
             <Route path="/bills/:id" element={<BillDetailPage />} />
             <Route path="/products" element={<ProductsPage />} />
             <Route path="/products/new" element={<NewProductPage />} />

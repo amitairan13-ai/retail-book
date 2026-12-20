@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { withTx, type Queryable } from '../db.js';
-import { requireRole, requireUser, resolveStoreFilter, type SessionUser } from '../auth.js';
+import { requireRole, requireUser, resolveStore, resolveStoreFilter, type SessionUser } from '../auth.js';
 import { badRequest, notFound } from '../errors.js';
 import { optionalText, page, pageSize, parse, paise, uuid } from '../validate.js';
 
@@ -236,6 +236,25 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
     );
     if (!rows[0]) throw notFound('No item with this barcode');
     return { variant: rows[0] };
+  });
+
+  // Offline billing: every sellable item with this store's stock, kept on the till so it can bill
+  // without internet. No cost prices (cashiers see this). Capped so a phone never chokes.
+  app.get('/variants/catalog', async (req) => {
+    const user = requireUser(req);
+    const q = parse(z.object({ storeId: uuid.optional() }), req.query);
+    const storeId = await resolveStore(app.db, user, q.storeId);
+    const { rows } = await app.db.query(
+      `SELECT ${variantCols(false)}, ${itemCols},
+              COALESCE((SELECT qty FROM stock_levels s WHERE s.variant_id = v.id AND s.store_id = $2), 0) AS stock
+         FROM variants v JOIN products p ON p.id = v.product_id
+        WHERE v.org_id = $1 AND v.active AND p.active
+        ORDER BY p.name, v.size, v.colour
+        LIMIT 50001`,
+      [user.orgId, storeId],
+    );
+    const capped = rows.length > 50_000;
+    return { storeId, fetchedAt: new Date().toISOString(), capped, variants: capped ? rows.slice(0, 50_000) : rows };
   });
 
   app.get('/variants/search', async (req) => {

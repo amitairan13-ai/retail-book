@@ -7,6 +7,7 @@ import { bpToPct, itemsText, methodName, metresToCm, money, paiseToInput, qtyNum
 import { computeBill, pctToBp, type BillTotals } from '../../../server/src/gst';
 import { Icon } from '../components/Icon';
 import { CameraScanner, cameraScanSupported } from '../components/CameraScanner';
+import { findOffline, isNetworkError, markOffline, markOnline, nextDeviceRef, queueBill, refreshCatalog, searchOffline } from '../offline';
 
 interface CartItem {
   variantId: string;
@@ -135,6 +136,14 @@ export function BillingPage() {
   const sale = useAction();
   const debounced = useDebounced(search, 250);
 
+  // Keep this store's item list on the device, so the counter can bill without internet.
+  useEffect(() => {
+    if (!storeId) return;
+    void refreshCatalog(storeId, 0); // fresh list each time billing opens (new items, new prices)
+    const t = setInterval(() => void refreshCatalog(storeId), 10 * 60_000);
+    return () => clearInterval(t);
+  }, [storeId]);
+
   // F2 jumps to the scan box from anywhere.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -170,7 +179,11 @@ export function BillingPage() {
     }
     get(`/variants/search${qs({ q: debounced.trim(), storeId })}`)
       .then((r) => live && setResults(r.variants))
-      .catch(() => live && setResults([]));
+      .catch(async (err) => {
+        // No internet: search the item list kept on this device instead.
+        const local = isNetworkError(err) && storeId ? await searchOffline(storeId, debounced.trim()).catch(() => []) : [];
+        if (live) setResults(local);
+      });
     return () => {
       live = false;
     };
@@ -195,7 +208,7 @@ export function BillingPage() {
           buyerName: c.buyerName || r.customer.businessName || '',
         }));
       })
-      .catch((e) => live && setCustomer(e instanceof ApiError && e.status === 404 ? 'new' : null));
+      .catch((e) => live && setCustomer(e instanceof ApiError && e.status === 404 ? 'new' : null)); // offline: unknown, bill still works
     return () => {
       live = false;
     };
@@ -238,8 +251,16 @@ export function BillingPage() {
     setScanError(null);
     try {
       const r = await get(`/variants/lookup${qs({ code, storeId })}`);
+      markOnline();
       addVariant(r.variant);
     } catch (err) {
+      if (isNetworkError(err) && storeId) {
+        markOffline();
+        const local = await findOffline(storeId, code).catch(() => null);
+        if (local) return addVariant(local);
+        setScanError(`${code}: not in the item list saved on this device. Check the barcode, or wait for the internet.`);
+        return;
+      }
       setScanError(`${code}: ${errorText(err)}`);
     }
   };
@@ -308,11 +329,6 @@ export function BillingPage() {
       if (cart.b2b && !GSTIN_RE.test(buyerGstin)) throw new Error('Enter the buyer GSTIN (15 characters), or switch to B2C.');
       if (cart.b2b && !cart.buyerName.trim()) throw new Error('Enter the buyer business name for the B2B invoice.');
 
-      let customerId: string | null = null;
-      if (cart.mobile) {
-        const c = await post('/customers', { mobile: cart.mobile, name: cart.customerName.trim() });
-        customerId = c.customer.id;
-      }
       const payments = [
         { method: 'cash', amountPaise: toPaise(cart.pay.cash) ?? 0, reference: '' },
         { method: 'upi', amountPaise: toPaise(cart.pay.upi) ?? 0, reference: cart.pay.upiRef.trim() },
@@ -321,19 +337,67 @@ export function BillingPage() {
         { method: 'udhaar', amountPaise: udhaarPaise, reference: '' },
       ].filter((p) => p.amountPaise > 0);
       // The same key is re-sent on retry, so a network hiccup can never create two bills.
-      const res = await post('/bills', {
+      const body = {
         storeId,
         idempotencyKey: cart.key,
-        customerId,
+        // The customer is found or added with the bill itself (one request, also works offline).
+        customer: cart.mobile ? { mobile: cart.mobile, name: cart.customerName.trim() } : null,
         buyer: cart.b2b ? { gstin: buyerGstin, name: cart.buyerName.trim() } : null,
         lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountBp: pctToBp(i.discount) ?? 0 })),
         payments,
-      });
-      setCart(emptyCart());
-      setCashGiven('');
-      const print = printAfterRef.current;
-      printAfterRef.current = false;
-      navigate(`/bills/${res.bill.id}?new=1${print ? '&print=1' : ''}`);
+      };
+      const finish = (path: string) => {
+        setCart(emptyCart());
+        setCashGiven('');
+        const print = printAfterRef.current;
+        printAfterRef.current = false;
+        navigate(`${path}?new=1${print ? '&print=1' : ''}`);
+      };
+      try {
+        const res = await post('/bills', body);
+        markOnline();
+        finish(`/bills/${res.bill.id}`);
+      } catch (err) {
+        if (!isNetworkError(err)) throw err;
+        markOffline();
+        // No internet: keep the sale on this device and upload it later. Same request key, so if
+        // the server did get it, the upload just returns that bill.
+        if (credit > 0) throw new Error('No internet: credit notes cannot be used offline. Take another payment mode.');
+        if (!me || !storeId || !store) throw err;
+        const deviceRef = nextDeviceRef();
+        const soldAt = new Date().toISOString();
+        const t = totals;
+        const offlineBody = {
+          ...body,
+          offline: { soldAt, deviceRef },
+          lines: cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty, discountBp: pctToBp(i.discount) ?? 0, ratePaise: i.pricePaise, gstRateBp: i.gstRateBp })),
+        };
+        const receipt = {
+          id: cart.key, invoiceNo: deviceRef, createdAt: soldAt, soldOffline: true, deviceRef,
+          businessName: me.org.name, terms: me.org.billTerms ?? '', taxMode,
+          store: { name: store.name, code: store.code, address: store.address, phone: store.phone, gstin: store.gstin, stateCode: storeState ?? store.stateCode ?? null },
+          isTaxInvoice: !!store.gstin, grossPaise: t.gross, discountPaise: t.discount, taxablePaise: t.taxable, cgstPaise: t.cgst, sgstPaise: t.sgst, igstPaise: t.igst,
+          roundOffPaise: t.roundOff, totalPaise: t.total,
+          buyerGstin: cart.b2b ? buyerGstin : null, buyerName: cart.b2b ? cart.buyerName.trim() : '', placeOfSupply: cart.b2b ? buyerGstin.slice(0, 2) : storeState,
+          customer: cart.mobile ? { mobile: cart.mobile, name: cart.customerName.trim() } : null,
+          cashierName: me.user.name,
+          lines: cart.items.map((i, k) => {
+            const l = t.lines[k]!;
+            return {
+              id: `${cart.key}-${k}`, lineNo: k + 1, variantId: i.variantId, productName: i.productName, variantLabel: variantLabel(i), hsn: i.hsn, qty: i.qty, unit: i.unit,
+              unitPricePaise: i.pricePaise, grossPaise: l.gross, discountPaise: l.discount, discountBp: pctToBp(i.discount) ?? 0, netPaise: l.net, gstRateBp: l.rateBp,
+              taxablePaise: l.taxable, cgstPaise: l.cgst, sgstPaise: l.sgst, igstPaise: l.igst, returnedQty: 0,
+            };
+          }),
+          payments: payments.map((p) => ({ method: p.method, amountPaise: p.amountPaise, reference: p.reference })),
+          creditNotes: [],
+        };
+        await queueBill(
+          { key: cart.key, orgId: me.org.id, userId: me.user.id, storeId, deviceRef, createdAt: soldAt, body: offlineBody, receipt },
+          cart.items.map((i) => ({ variantId: i.variantId, qty: i.qty })),
+        );
+        finish(`/bills/offline/${encodeURIComponent(cart.key)}`);
+      }
     });
 
   completeRef.current = () => {
