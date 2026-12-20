@@ -1,0 +1,62 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { requireRole, requireUser } from '../auth.js';
+import { notFound } from '../errors.js';
+import { gstin, name, optionalText, parse, storeCode, uuid } from '../validate.js';
+
+const storeBody = z.object({
+  code: storeCode,
+  name,
+  address: optionalText(300),
+  phone: optionalText(20),
+  gstin: gstin.nullable().optional().or(z.literal('').transform(() => null)),
+});
+
+const storeCols = `id, code, name, address, phone, gstin, state_code AS "stateCode", active`;
+
+export async function storeRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/stores', async (req) => {
+    const user = requireUser(req);
+    const { rows } = await app.db.query(`SELECT ${storeCols} FROM stores WHERE org_id = $1 ORDER BY created_at`, [user.orgId]);
+    return { stores: rows };
+  });
+
+  app.post('/stores', async (req, reply) => {
+    const user = requireRole(req, 'owner');
+    const body = parse(storeBody, req.body);
+    const { rows } = await app.db.query(
+      `INSERT INTO stores(org_id, code, name, address, phone, gstin, state_code)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${storeCols}`,
+      [user.orgId, body.code, body.name, body.address, body.phone, body.gstin ?? null, body.gstin ? body.gstin.slice(0, 2) : null],
+    );
+    return reply.status(201).send({ store: rows[0] });
+  });
+
+  app.patch('/stores/:id', async (req) => {
+    const user = requireRole(req, 'owner');
+    const { id } = parse(z.object({ id: uuid }), req.params);
+    const body = parse(storeBody.omit({ code: true }).partial().extend({ active: z.boolean().optional() }), req.body);
+    const { rows } = await app.db.query(
+      `UPDATE stores SET
+         name = COALESCE($3, name), address = COALESCE($4, address), phone = COALESCE($5, phone),
+         gstin = CASE WHEN $6::boolean THEN $7 ELSE gstin END,
+         state_code = CASE WHEN $6::boolean THEN left($7, 2) ELSE state_code END,
+         active = COALESCE($8, active)
+       WHERE id = $1 AND org_id = $2 RETURNING ${storeCols}`,
+      [id, user.orgId, body.name ?? null, body.address ?? null, body.phone ?? null, body.gstin !== undefined, body.gstin ?? null, body.active ?? null],
+    );
+    if (!rows[0]) throw notFound('Store');
+    return { store: rows[0] };
+  });
+
+  app.patch('/org', async (req) => {
+    const user = requireRole(req, 'owner');
+    const body = parse(z.object({ name: name.optional(), allowNegativeStock: z.boolean().optional() }), req.body);
+    const { rows } = await app.db.query(
+      `UPDATE orgs SET name = COALESCE($2, name), allow_negative_stock = COALESCE($3, allow_negative_stock)
+       WHERE id = $1 RETURNING id, name, allow_negative_stock AS "allowNegativeStock"`,
+      [user.orgId, body.name ?? null, body.allowNegativeStock ?? null],
+    );
+    return { org: rows[0] };
+  });
+}
