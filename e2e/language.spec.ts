@@ -144,7 +144,7 @@ for (const width of [390, 1280])
     await fill('Your name', 'Test Owner');
     await fill('Mobile number', `8${String(Date.now()).slice(-9)}`);
     await page.locator('input[type=password]').fill('password123');
-    await page.getByLabel(/First store name/).fill('Main Store');
+    await fill('First store name', 'Main Store');
     await page.getByLabel(HINDI['Store code'] ?? 'Store code').fill('E2E');
     await page.locator('form button[type=submit]').click();
     await expect(page.getByRole('heading', { name: HINDI.Dashboard })).toBeVisible();
