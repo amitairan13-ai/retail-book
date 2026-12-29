@@ -98,7 +98,7 @@ export function App() {
     <div className="shell">
       <header className="topbar no-print">
         <div className="brand">
-          <span className="brand-name">{me.org.name}</span>
+          <span className="brand-name" translate="no">{me.org.name}</span>
           <span className="brand-sub">
             {currentStore?.gstin ? `GSTIN ${currentStore.gstin}` : 'No GSTIN'} · Counter {deviceId()}
           </span>

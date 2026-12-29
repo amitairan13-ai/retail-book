@@ -70,7 +70,7 @@ export function DashboardPage() {
       <div className="page-head">
         <div>
           <h1>Dashboard</h1>
-          <div className="muted small">{me?.org.name}</div>
+          <div className="muted small" translate="no">{me?.org.name}</div>
         </div>
         <div className="page-actions">
           <label className="sr-only" htmlFor="dash-period">
@@ -146,26 +146,28 @@ export function DashboardPage() {
               {d.top.length === 0 ? (
                 <p className="muted">No sales in this period.</p>
               ) : (
-                <table className="compact">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th className="num">Qty</th>
-                      <th className="num">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.top.map((t: any, i: number) => (
-                      <tr key={i}>
-                        <td>
-                          {t.name} <span className="muted small">{t.variant}</span>
-                        </td>
-                        <td className="num">{qtyText(t.qty, t.unit)}</td>
-                        <td className="num">{money(t.amountPaise)}</td>
+                <div className="table-wrap plain">
+                  <table className="compact">
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th className="num">Qty</th>
+                        <th className="num">Amount</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {d.top.map((t: any, i: number) => (
+                        <tr key={i}>
+                          <td>
+                            {t.name} <span className="muted small">{t.variant}</span>
+                          </td>
+                          <td className="num">{qtyText(t.qty, t.unit)}</td>
+                          <td className="num">{money(t.amountPaise)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
             <div className="card">
@@ -175,28 +177,30 @@ export function DashboardPage() {
               {d.lowStock.length === 0 ? (
                 <p className="muted">Nothing is running low.</p>
               ) : (
-                <table className="compact">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Code</th>
-                      <th className="num">Left</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.lowStock.map((l: any) => (
-                      <tr key={l.variantId}>
-                        <td>
-                          {l.name} <span className="muted small">{l.variant}</span>
-                        </td>
-                        <td className="small">{l.barcode}</td>
-                        <td className="num">
-                          <span className="chip chip-warn">{qtyText(l.qty, l.unit)}</span>
-                        </td>
+                <div className="table-wrap plain">
+                  <table className="compact">
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th>Code</th>
+                        <th className="num">Left</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {d.lowStock.map((l: any) => (
+                        <tr key={l.variantId}>
+                          <td>
+                            {l.name} <span className="muted small">{l.variant}</span>
+                          </td>
+                          <td className="small">{l.barcode}</td>
+                          <td className="num">
+                            <span className="chip chip-warn">{qtyText(l.qty, l.unit)}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
             <div className="card dash-wide">
@@ -206,32 +210,34 @@ export function DashboardPage() {
               {d.recent.length === 0 ? (
                 <p className="muted">No bills in this period.</p>
               ) : (
-                <table className="compact">
-                  <thead>
-                    <tr>
-                      <th>Bill no.</th>
-                      <th>Date</th>
-                      <th>Customer</th>
-                      <th>Mode</th>
-                      <th className="num">Bill amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.recent.map((b: any) => (
-                      <tr key={b.id}>
-                        <td>
-                          <Link to={`/bills/${b.id}`}>{b.invoiceNo}</Link>
-                        </td>
-                        <td>{dateTime(b.createdAt)}</td>
-                        <td>{b.customerName || b.customerMobile || <span className="muted">Walk-in</span>}</td>
-                        <td>
-                          <ModeChips modes={b.payModes} />
-                        </td>
-                        <td className="num">{money(b.totalPaise)}</td>
+                <div className="table-wrap plain">
+                  <table className="compact">
+                    <thead>
+                      <tr>
+                        <th>Bill no.</th>
+                        <th>Date</th>
+                        <th>Customer</th>
+                        <th>Mode</th>
+                        <th className="num">Bill amount</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {d.recent.map((b: any) => (
+                        <tr key={b.id}>
+                          <td>
+                            <Link to={`/bills/${b.id}`}>{b.invoiceNo}</Link>
+                          </td>
+                          <td>{dateTime(b.createdAt)}</td>
+                          <td>{b.customerName || b.customerMobile || <span className="muted">Walk-in</span>}</td>
+                          <td>
+                            <ModeChips modes={b.payModes} />
+                          </td>
+                          <td className="num">{money(b.totalPaise)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>

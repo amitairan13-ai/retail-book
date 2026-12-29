@@ -92,28 +92,30 @@ export function ReportsPage() {
           <div className="card">
             <h2>Money collected</h2>
             {s.payments.length ? (
-              <table>
-                <tbody>
-                  {s.payments.map((p: any) => (
-                    <tr key={p.method}>
-                      <td>{methodName[p.method]}</td>
-                      <td className="num">{money(p.amountPaise)}</td>
-                    </tr>
-                  ))}
-                  {(s.khataCollected ?? []).map((p: any) => (
-                    <tr key={`k-${p.method}`}>
-                      <td>Khata collected · {methodName[p.method]}</td>
-                      <td className="num">{money(p.amountPaise)}</td>
-                    </tr>
-                  ))}
-                  {s.refunds.map((p: any) => (
-                    <tr key={`r-${p.method}`}>
-                      <td className="muted">Refund · {methodName[p.method]}</td>
-                      <td className="num warn-text">−{money(p.amountPaise)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <div className="table-wrap plain">
+                <table>
+                  <tbody>
+                    {s.payments.map((p: any) => (
+                      <tr key={p.method}>
+                        <td>{methodName[p.method]}</td>
+                        <td className="num">{money(p.amountPaise)}</td>
+                      </tr>
+                    ))}
+                    {(s.khataCollected ?? []).map((p: any) => (
+                      <tr key={`k-${p.method}`}>
+                        <td>Khata collected · {methodName[p.method]}</td>
+                        <td className="num">{money(p.amountPaise)}</td>
+                      </tr>
+                    ))}
+                    {s.refunds.map((p: any) => (
+                      <tr key={`r-${p.method}`}>
+                        <td className="muted">Refund · {methodName[p.method]}</td>
+                        <td className="num warn-text">−{money(p.amountPaise)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             ) : (
               <Empty>No sales in these dates.</Empty>
             )}
@@ -151,30 +153,32 @@ export function ReportsPage() {
       {isOwner && byStore.data ? (
         <div className="card">
           <h2>Stores compared</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>Store</th>
-                <th className="num">Bills</th>
-                <th className="num">Sales</th>
-                <th className="num">Returns</th>
-                <th className="num">Net sales</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byStore.data.stores.map((r: any) => (
-                <tr key={r.storeId}>
-                  <td>
-                    {r.code} · {r.name}
-                  </td>
-                  <td className="num">{r.bills}</td>
-                  <td className="num">{money0(r.salesPaise)}</td>
-                  <td className="num">{money0(r.returnsPaise)}</td>
-                  <td className="num">{money0(r.netSalesPaise)}</td>
+          <div className="table-wrap plain">
+            <table>
+              <thead>
+                <tr>
+                  <th>Store</th>
+                  <th className="num">Bills</th>
+                  <th className="num">Sales</th>
+                  <th className="num">Returns</th>
+                  <th className="num">Net sales</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {byStore.data.stores.map((r: any) => (
+                  <tr key={r.storeId}>
+                    <td>
+                      {r.code} · {r.name}
+                    </td>
+                    <td className="num">{r.bills}</td>
+                    <td className="num">{money0(r.salesPaise)}</td>
+                    <td className="num">{money0(r.returnsPaise)}</td>
+                    <td className="num">{money0(r.netSalesPaise)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : null}
 
@@ -189,32 +193,34 @@ export function ReportsPage() {
         {gst.data ? (
           gst.data.byRate.length ? (
             <>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Rate</th>
-                    <th className="num">Net taxable value</th>
-                    <th className="num">CGST</th>
-                    <th className="num">SGST</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {gst.data.byRate.map((r: any) => (
-                    <tr key={r.rateBp}>
-                      <td>{rate(r.rateBp)}</td>
-                      <td className="num">{money(r.netTaxablePaise)}</td>
-                      <td className="num">{money(r.cgstPaise)}</td>
-                      <td className="num">{money(r.sgstPaise)}</td>
+              <div className="table-wrap plain">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Rate</th>
+                      <th className="num">Net taxable value</th>
+                      <th className="num">CGST</th>
+                      <th className="num">SGST</th>
                     </tr>
-                  ))}
-                  <tr className="total-row">
-                    <td>Total</td>
-                    <td className="num">{money(gst.data.totals.taxablePaise)}</td>
-                    <td className="num">{money(gst.data.totals.cgstPaise)}</td>
-                    <td className="num">{money(gst.data.totals.sgstPaise)}</td>
-                  </tr>
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {gst.data.byRate.map((r: any) => (
+                      <tr key={r.rateBp}>
+                        <td>{rate(r.rateBp)}</td>
+                        <td className="num">{money(r.netTaxablePaise)}</td>
+                        <td className="num">{money(r.cgstPaise)}</td>
+                        <td className="num">{money(r.sgstPaise)}</td>
+                      </tr>
+                    ))}
+                    <tr className="total-row">
+                      <td>Total</td>
+                      <td className="num">{money(gst.data.totals.taxablePaise)}</td>
+                      <td className="num">{money(gst.data.totals.cgstPaise)}</td>
+                      <td className="num">{money(gst.data.totals.sgstPaise)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
               <p className="muted small">Returns (credit notes) are already subtracted. The CSV also has the HSN-wise summary and invoice number ranges for GSTR-1.</p>
             </>
           ) : (
@@ -227,19 +233,21 @@ export function ReportsPage() {
         <div className="card">
           <h2>Best sellers</h2>
           {top.data?.products.length ? (
-            <table>
-              <tbody>
-                {top.data.products.map((p: any) => (
-                  <tr key={p.variantId}>
-                    <td>
-                      {p.productName} <span className="muted">{variantLabel(p)}</span>
-                    </td>
-                    <td className="num">{p.qtySold} pcs</td>
-                    <td className="num">{money0(p.revenuePaise)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="table-wrap plain">
+              <table>
+                <tbody>
+                  {top.data.products.map((p: any) => (
+                    <tr key={p.variantId}>
+                      <td>
+                        {p.productName} <span className="muted">{variantLabel(p)}</span>
+                      </td>
+                      <td className="num">{p.qtySold} pcs</td>
+                      <td className="num">{money0(p.revenuePaise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <Empty>No sales yet.</Empty>
           )}
@@ -247,19 +255,21 @@ export function ReportsPage() {
         <div className="card">
           <h2>Not sold in 60 days</h2>
           {slow.data?.items.length ? (
-            <table>
-              <tbody>
-                {slow.data.items.slice(0, 30).map((p: any) => (
-                  <tr key={p.variantId}>
-                    <td>
-                      {p.productName} <span className="muted">{variantLabel(p)}</span>
-                    </td>
-                    <td className="num">{p.qty} pcs</td>
-                    <td className="num">{money0(p.stockValueAtCostPaise)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="table-wrap plain">
+              <table>
+                <tbody>
+                  {slow.data.items.slice(0, 30).map((p: any) => (
+                    <tr key={p.variantId}>
+                      <td>
+                        {p.productName} <span className="muted">{variantLabel(p)}</span>
+                      </td>
+                      <td className="num">{p.qty} pcs</td>
+                      <td className="num">{money0(p.stockValueAtCostPaise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <Empty>Nothing is sitting unsold. </Empty>
           )}

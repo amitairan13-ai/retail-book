@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { TaxModeChooser } from '../components/TaxMode';
+import { LanguagePicker } from '../components/Language';
 import { get, patch, post, qs } from '../api';
 import { useSession, type Store } from '../session';
 import { Alert, Button, Field, Loading, Modal, PageHead, Select, useAction, useLoad } from '../components/ui';
@@ -10,6 +11,11 @@ export function SettingsPage() {
   return (
     <div>
       <PageHead title="Settings" />
+      <div className="card">
+        <h2>Language</h2>
+        <p className="muted">Changes the words on this device only. Printed bills stay in English.</p>
+        <LanguagePicker />
+      </div>
       {isOwner ? (
         <>
           <StoresCard />

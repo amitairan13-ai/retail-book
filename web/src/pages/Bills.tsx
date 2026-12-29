@@ -696,7 +696,7 @@ export function BillDetailPage() {
         </button>
       </div>
       <div className={shown === 'a4' ? 'bill-layout bill-layout-a4' : 'bill-layout'}>
-        <div className={`card print-area ${shown === 'a4' ? 'print-a4' : ''}`}>{shown === 'a4' ? <InvoiceA4 bill={b} /> : <Receipt bill={b} />}</div>
+        <div translate="no" className={`card print-area ${shown === 'a4' ? 'print-a4' : ''}`}>{shown === 'a4' ? <InvoiceA4 bill={b} /> : <Receipt bill={b} />}</div>
         {b.creditNotes.length > 0 ? (
           <div className="card no-print">
             <h2>Returns</h2>

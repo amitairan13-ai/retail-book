@@ -53,6 +53,21 @@ self.addEventListener('fetch', (e) => {
     );
     return;
   }
+  if (url.pathname.startsWith('/i18n/')) {
+    // Language files: the newest one when online, the saved copy when not.
+    e.respondWith(
+      withTimeout(fetch(e.request), 5000)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put(url.pathname, copy)).catch(() => undefined);
+          }
+          return res;
+        })
+        .catch(() => caches.match(url.pathname).then((hit) => hit || Response.error())),
+    );
+    return;
+  }
   if (url.pathname.startsWith('/assets/') || url.pathname === '/icon.svg' || url.pathname === '/manifest.webmanifest') {
     // Built files have content hashes in their names, so caching them forever is safe.
     e.respondWith(

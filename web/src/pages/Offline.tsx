@@ -97,7 +97,7 @@ export function OfflineBillPage() {
         browser's data until it has uploaded.
       </Alert>
       <div className="bill-layout">
-        <div className="card print-area">
+        <div className="card print-area" translate="no">
           <Receipt bill={b} />
         </div>
       </div>

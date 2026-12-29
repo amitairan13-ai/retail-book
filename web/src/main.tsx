@@ -11,10 +11,14 @@ import '@fontsource/inter/700.css';
 import '@fontsource/space-grotesk/500.css';
 import '@fontsource/space-grotesk/700.css';
 import './styles.css';
+import { init as startLanguage } from './i18n.js';
 
 // The admin console is a separate screen set with its own login; shops never download its code.
 const AdminApp = lazy(() => import('./admin/AdminApp').then((m) => ({ default: m.AdminApp })));
 const isAdmin = window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
+
+// The admin console stays in English.
+if (!isAdmin) startLanguage();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -4,6 +4,7 @@ import { post } from '../api';
 import { useSession } from '../session';
 import { Alert, Button, Field, useAction } from '../components/ui';
 import { TaxModeChooser } from '../components/TaxMode';
+import { LanguagePicker } from '../components/Language';
 
 export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
   const { refresh } = useSession();
@@ -40,6 +41,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
           <img src="/icon.svg" alt="" width={40} height={40} />
           <span>Retail Book</span>
         </div>
+        <LanguagePicker />
         <h1>{mode === 'login' ? 'Log in' : 'Start your shop'}</h1>
         {mode === 'signup' ? (
           <>

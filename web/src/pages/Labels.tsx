@@ -168,7 +168,7 @@ export function LabelsPage() {
             : 'Prints on A4 in a 3-column grid. Use the printer\'s "actual size" setting.'}
         </p>
       </div>
-      <div className={`labels print-only-area ${layout === 'roll' ? 'labels-roll' : ''}`}>
+      <div translate="no" className={`labels print-only-area ${layout === 'roll' ? 'labels-roll' : ''}`}>
         {labels.map((v, i) => (
           <div className="label" key={i}>
             <div className="label-shop">{me?.org.name}</div>
