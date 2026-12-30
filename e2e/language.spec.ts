@@ -82,6 +82,9 @@ test('language: new and changed words on the screen are translated, amounts unto
   assert.equal(await show('<b>Cash</b>'), hi('Cash'));
   assert.equal(await show('<b>5 days</b>'), hi('{0#} days').replace('{0}', '5'));
   assert.equal(await show('<b>₹1,23,456.50</b>'), '₹1,23,456.50');
+  // Months are translated; a colour or a name that starts like one is not.
+  assert.equal(await show('<b>Dec 2026</b>'), `${(HINDI as any)['@months'].Dec} 2026`);
+  for (const word of ['Maroon', 'Marigold', 'Mayank', 'Junaid 26']) assert.equal(await show(`<b>${word}</b>`), word);
   assert.equal(await show('<b>&lt;img src=x onerror=alert(1)&gt;</b>'), '<img src=x onerror=alert(1)>');
   // A framework that edits one piece of a sentence keeps working.
   const steps = await page.evaluate(async () => {
@@ -107,6 +110,64 @@ test('language: new and changed words on the screen are translated, amounts unto
   await page.evaluate(() => window.I.setLanguage('en'));
   assert.equal(await page.textContent('#h'), 'Payments');
   assert.deepEqual(faults, []);
+  await context.close();
+});
+
+// The messages as the app writes them (see the WhatsApp buttons).
+const MESSAGES: string[] = [
+  "*Priya Garments* · Main shop\nTax invoice INV-0012\n30 Dec 2026, 5:30 pm\nCotton shirt (blue, large) x 2 pcs  ₹1,500.00\nYou saved ₹100.00\n*Total ₹1,500.00*\nOn khata: ₹500.00 · balance ₹2,500.00\nThank you for shopping with us!",
+  "*Priya Garments* · Main shop\nBill INV-0013\n30 Dec 2026, 5:30 pm\n*Total ₹1,500.00*\nOn khata: ₹500.00\nThank you for shopping with us!",
+  "Namaste Ravi Kumar,\nThis is a gentle reminder from Priya Garments. ₹2,500.00 is pending on your khata (due 30/12/2026).\nPlease pay at your convenience by cash or UPI at the shop. Thank you!",
+  "Namaste Ravi Kumar,\nThis is a gentle reminder from Priya Garments. ₹2,500.00 is pending on your khata.\nPlease pay at your convenience by cash or UPI at the shop. Thank you!"
+];
+const KEEP: string[] = [
+  "*Priya Garments* · Main shop",
+  "30 Dec 2026, 5:30 pm",
+  "Cotton shirt (blue, large) x 2 pcs  ₹1,500.00"
+];
+const NAMED = "This is a gentle reminder from Cash Rent. ₹2,500.00 is pending on your khata.";
+const SENTENCES: string[] = [
+  "Amount must be in whole paise",
+  "No sales in this period"
+];
+
+test('language: a ready WhatsApp message goes out whole in the chosen language, or whole in English', async ({ browser }) => {
+  const context = await browser.newContext();
+  const { page, faults } = await open(context);
+  const say = (text: string, keep: string[] = []) => page.evaluate(([t, k]) => window.I.message(t as string, k as string[]), [text, keep] as [string, string[]]);
+  assert.equal(await say(MESSAGES[0]!), MESSAGES[0], 'English app: untouched');
+  for (const lang of ['hi', 'mr', 'gu', 'ta', 'te']) {
+    await page.evaluate((l) => window.I.setLanguage(l), lang);
+    for (const m of MESSAGES) {
+      const out = await say(m, KEEP);
+      assert.notEqual(out, m, `${lang}: ${m}`);
+      assert.equal(out.split('\n').length, m.split('\n').length);
+      let rest = out;
+      for (const k of KEEP) rest = rest.split(k).join('');
+      rest = rest.replace(/https?:\/\/\S+|\S+@\S+|"Staff: [^"]*"|^— .*$/gm, '');
+      assert.doesNotMatch(rest, /\b(?!pm\b)[a-z]{2,}\b/, `${lang}: English left in "${out}"`);
+      // Every amount, date, code and link is still there.
+      for (const n of m.match(/https?:\/\/\S+|₹[\d,.]*\d|\d{2}\/\d{2}\/\d{4}/g) ?? []) assert.ok(out.includes(n), `${lang}: ${n} is lost`);
+    }
+    const odd = `${MESSAGES[0]}\nA line nobody has translated yet.`;
+    assert.equal(await say(odd, KEEP), odd, 'one unknown line: the whole message stays in English');
+  }
+  await page.evaluate(() => window.I.setLanguage('hi'));
+  // A name that is also a word on the screen is still a name.
+  assert.match(await say(NAMED), /Cash Rent/);
+  assert.deepEqual(faults, []);
+  await context.close();
+});
+
+test('language: several sentences together are translated only when every one is known', async ({ browser }) => {
+  const context = await browser.newContext();
+  const { page } = await open(context);
+  await page.evaluate(() => window.I.setLanguage('hi'));
+  const [a, b] = SENTENCES;
+  const out = await page.evaluate((s) => window.I.translate(s), `${a}. ${b}.`);
+  assert.equal(out, `${hi(a!)}। ${hi(b!)}।`);
+  const half = `${a}. Nobody translated this one.`;
+  assert.equal(await page.evaluate((s) => window.I.translate(s), half), half);
   await context.close();
 });
 

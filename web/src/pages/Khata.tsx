@@ -5,6 +5,7 @@ import { useSession } from '../session';
 import { Alert, Button, Empty, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { dateOnly, dateTime, money, toPaise } from '../format';
 import { Icon } from '../components/Icon';
+import { message } from '../i18n.js';
 
 const DAY = 86_400_000;
 const daysSince = (iso: string | null) => (iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DAY)) : null);
@@ -33,7 +34,7 @@ export function reminderLink(c: { mobile: string | null; name: string; balancePa
     `This is a gentle reminder from ${shopName}. ${money(c.balancePaise)} is pending on your khata${c.dueDate ? ` (due ${dmy(c.dueDate)})` : ''}.`,
     'Please pay at your convenience by cash or UPI at the shop. Thank you!',
   ].join('\n');
-  return `https://wa.me/91${c.mobile}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/91${c.mobile}?text=${encodeURIComponent(message(text))}`;
 }
 
 export function KhataPage() {

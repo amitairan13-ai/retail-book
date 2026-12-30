@@ -4,7 +4,8 @@
 // screen are swapped just after they are drawn, using /i18n/<language>.json (English → translation).
 //   • English chosen: nothing here runs at all.
 //   • No translation for a line, or the file can't load: that line stays in English. Never blank.
-//   • Only what is SHOWN changes. What people type, what is saved and what is sent never does.
+//   • Only what is SHOWN changes. What people type and what is saved never does. A WhatsApp message a
+//     person sends themselves goes in their app's language (message() below), whole or not at all.
 //   • Bills, receipts and anything inside translate="no" always stay as they are.
 // New words on a screen need no code: add the English line to the JSON files.
 // In a key, {0} stands for a name or a few words, {0#} for a number, amount or date, and {0@} for a
@@ -31,6 +32,7 @@ const I18N = (() => {
   let months = null;
   let observer = null;
   let cache = new Map();
+  let strict = false; // a WhatsApp message: all of a line or nothing, and names left alone
   let nodeSrc = new WeakMap(); // text node → its English text
   let nodeOut = new WeakMap(); // text node → what we wrote there
   let attrSrc = new WeakMap(); // element → { attribute: { src, out } }
@@ -77,7 +79,8 @@ const I18N = (() => {
         })
         .join('');
       patterns.push({
-        re: new RegExp(`^${body}$`),
+        // A name at the end never swallows the full stop after it.
+        re: new RegExp(`^${body}${/\{\d@?\}$/.test(en) ? '(?<![.!?:…])' : ''}$`),
         order,
         out,
         // Cheap test first: the longest fixed piece must be there at all.
@@ -94,6 +97,9 @@ const I18N = (() => {
   /** "05 Dec 2026" → month in this language. Digits stay as they are, so amounts are never misread. */
   function dates(s) {
     if (!months) return s;
+    // Real month names only: "Maroon" is a colour, not March.
+    const my = s.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?(| \d{2}| \d{4})$/);
+    if (my && months[my[1]]) return months[my[1]] + my[2];
     // Only when the date is all there is: never a translated month inside an English sentence.
     if (/[A-Za-z]{3}/.test(s.replace(/\d{1,2} [A-Z][a-z]{2,8}/g, ''))) return s;
     return s.replace(
@@ -110,7 +116,11 @@ const I18N = (() => {
       const m = s.match(p.re);
       if (!m) continue;
       const got = {};
-      p.order.forEach((n, i) => (got[n] = line(m[i + 1]) ?? m[i + 1]));
+      p.order.forEach((n, i) => {
+        // In a message, a PG called "Home" or a guest called "Rent" keeps their name.
+        const word = !strict || /^[a-z]|^(Cash|Bank|Card|Cheque)\b|^\d|^[A-Z][a-z]+ \d{4}$/.test(m[i + 1]);
+        got[n] = (word ? line(m[i + 1]) : null) ?? m[i + 1];
+      });
       return p.out.replace(/\{(\d)\}/g, (all, n) => (n in got ? got[n] : all));
     }
     return null;
@@ -130,14 +140,24 @@ const I18N = (() => {
     for (const sep of [' · ', ' — '])
       if (s.includes(sep)) {
         let any = false;
+        let left = false;
         const parts = s.split(sep).map((x) => {
           const t = x.trim() ? line(x.trim()) : null;
-          if (t === null) return x;
+          if (t === null) {
+            left = true;
+            return x;
+          }
           any = true;
           return t;
         });
-        if (any) return parts.join(sep);
+        if (any && !(strict && left)) return parts.join(sep);
       }
+    // "Sentence one. Sentence two?" → only when EVERY sentence is known: never half and half.
+    const said = s.split(/(?<=[.!?][)"”’]?) (?=[^\s])/);
+    if (said.length > 1 && said.length < 12) {
+      const out = said.map((x) => (/\p{L}/u.test(x) ? line(x) : x));
+      if (out.every((x) => x !== null)) return out.join(' ');
+    }
     const d = dates(s);
     return d === s ? null : d;
   }
@@ -157,6 +177,41 @@ const I18N = (() => {
     if (cache.size > 5000) cache = new Map();
     cache.set(text, out);
     return out;
+  }
+
+  /**
+   * A WhatsApp message in the app's language, line by line. If even one line has no translation, the
+   * WHOLE message stays in English: a guest never gets half and half. Links are untouched, and so is
+   * anything in `keep` (item lines, an offer the owner typed).
+   */
+  function message(text, keep = []) {
+    if (!dict || lang === 'en' || !text) return text;
+    strict = true;
+    try {
+      const whole = new Set(keep);
+      const typed = keep.filter((k) => k && k.length >= 10).sort((a, b) => b.length - a.length);
+      const out = String(text)
+        .split('\n')
+        .map((l) => {
+          if (!l.trim() || whole.has(l) || l.startsWith('— ')) return l; // blank, kept, or the signature
+          const held = [];
+          const hold = (x) => `⟦${held.push(x) - 1}⟧`;
+          let s = l;
+          for (const k of typed) s = s.split(k).join(hold(k));
+          s = s.replace(/https?:\/\/\S+/g, hold);
+          if (!/\p{L}/u.test(s)) return l;
+          const t = line(squash(s));
+          if (t === null || held.some((_, i) => s.includes(`⟦${i}⟧`) !== t.includes(`⟦${i}⟧`))) throw 0;
+          return l.match(/^\s*/)[0] + t.replace(/⟦(\d+)⟧/g, (all, i) => held[i]);
+        })
+        .join('\n');
+      // A very long link may not open in WhatsApp; the English one is several times shorter.
+      return encodeURIComponent(out).length > 7000 ? text : out;
+    } catch {
+      return text;
+    } finally {
+      strict = false;
+    }
   }
 
   // ── Writing it on the screen ───────────────────────────────────────────
@@ -358,6 +413,7 @@ const I18N = (() => {
     set,
     saved,
     translate: (s) => (lang === 'en' ? s : translate(s)),
+    message,
     current: () => lang,
     onChange(fn) {
       listeners.add(fn);
@@ -366,4 +422,4 @@ const I18N = (() => {
   };
 })();
 
-export const { LANGS, init, set: setLanguage, saved, translate, current, onChange } = I18N;
+export const { LANGS, init, set: setLanguage, saved, translate, message, current, onChange } = I18N;

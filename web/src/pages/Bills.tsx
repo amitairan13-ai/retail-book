@@ -5,6 +5,7 @@ import { useSession } from '../session';
 import { Alert, Button, Empty, Loading, Modal, PageHead, Pager, Select, useAction, useDebounced, useLoad } from '../components/ui';
 import { bpToPct, dateOnly, dateTime, methodName, metresToCm, money, qtyNumber, qtyText, rate, todayIst } from '../format';
 import { Icon } from '../components/Icon';
+import { message } from '../i18n.js';
 import { amountInWords } from '../../../server/src/gst';
 import { ModeChips } from './Dashboard';
 import { stateName } from '../../../server/src/states';
@@ -111,19 +112,21 @@ export function BillsPage() {
 }
 
 function whatsappText(b: any): string {
+  const items = b.lines.map((l: any) => `${l.productName}${l.variantLabel ? ' (' + l.variantLabel + ')' : ''} x ${qtyText(l.qty, l.unit)}  ${money(l.netPaise)}`);
+  const head = `*${b.businessName}* · ${b.store.name}`;
   const lines = [
-    `*${b.businessName}* · ${b.store.name}`,
+    head,
     `${b.isTaxInvoice ? 'Tax invoice' : 'Bill'} ${b.invoiceNo}`,
     dateTime(b.createdAt),
     '',
-    ...b.lines.map((l: any) => `${l.productName}${l.variantLabel ? ' (' + l.variantLabel + ')' : ''} x ${qtyText(l.qty, l.unit)}  ${money(l.netPaise)}`),
+    ...items,
     '',
     b.discountPaise > 0 ? `You saved ${money(b.discountPaise)}` : '',
     `*Total ${money(b.totalPaise)}*`,
     ...b.payments.filter((p: any) => p.method === 'udhaar').map((p: any) => `On khata: ${money(p.amountPaise)}${b.customer ? ` · balance ${money(b.customer.khataBalancePaise)}` : ''}`),
     'Thank you for shopping with us!',
   ];
-  return lines.filter((l, i) => l !== '' || i < lines.length).join('\n');
+  return message(lines.filter((l, i) => l !== '' || i < lines.length).join('\n'), [head, dateTime(b.createdAt), ...items]);
 }
 
 /** GST by rate, as printed under the lines of an Indian tax invoice. */

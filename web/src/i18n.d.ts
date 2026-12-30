@@ -5,5 +5,7 @@ export function init(): void;
 export function setLanguage(code: string, opts?: { remember?: boolean }): Promise<boolean>;
 export function saved(): Lang;
 export function translate(text: string): string;
+/** A WhatsApp message in the app's language; all English if any line has no translation. */
+export function message(text: string, keep?: string[]): string;
 export function current(): Lang;
 export function onChange(fn: (lang: Lang) => void): () => void;
